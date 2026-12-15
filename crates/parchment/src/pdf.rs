@@ -323,15 +323,24 @@ fn canvas_for(page: &Page, host: &dyn Host) -> Result<Canvas> {
     Ok(canvas)
 }
 
+struct TextPos {
+    x: f64,
+    y: f64,
+    line_x: f64,
+    line_y: f64,
+    size: f64,
+}
+
 fn paint_content(data: &[u8], canvas: &mut Canvas) -> Result<()> {
     let tokens = tokenize(data)?;
     let mut stack: Vec<Tok> = Vec::new();
+    let mut text = TextPos { x: 0.0, y: 0.0, line_x: 0.0, line_y: 0.0, size: 12.0 };
     let mut i = 0;
     while i < tokens.len() {
         match &tokens[i] {
             Tok::Num(_) | Tok::Name(_) | Tok::Str(_) => stack.push(tokens[i].clone()),
             Tok::Op(op) => {
-                apply_op(op, &mut stack, canvas)?;
+                apply_op(op, &mut stack, canvas, &mut text)?;
             }
         }
         i += 1;
@@ -374,7 +383,7 @@ fn tokenize(data: &[u8]) -> Result<Vec<Tok>> {
     Ok(out)
 }
 
-fn apply_op(op: &str, stack: &mut Vec<Tok>, canvas: &mut Canvas) -> Result<()> {
+fn apply_op(op: &str, stack: &mut Vec<Tok>, canvas: &mut Canvas, text: &mut TextPos) -> Result<()> {
     let n = |stack: &mut Vec<Tok>| -> Result<f64> {
         match stack.pop() {
             Some(Tok::Num(v)) => Ok(v),
@@ -456,30 +465,57 @@ fn apply_op(op: &str, stack: &mut Vec<Tok>, canvas: &mut Canvas) -> Result<()> {
             canvas.set_line_width(n(stack)?);
             Ok(())
         }
-        "BT" | "ET" => Ok(()),
-        "Tj" => {
-            let text = match stack.pop() {
-                Some(Tok::Str(b)) => String::from_utf8_lossy(&b).into_owned(),
+        "BT" => {
+            text.x = 0.0;
+            text.y = 0.0;
+            text.line_x = 0.0;
+            text.line_y = 0.0;
+            Ok(())
+        }
+        "ET" => Ok(()),
+        "Tf" => {
+            let size = n(stack)?;
+            stack.pop();
+            text.size = size;
+            canvas.set_font_size(size);
+            Ok(())
+        }
+        "Td" | "TD" => {
+            let ty = n(stack)?;
+            let tx = n(stack)?;
+            text.line_x += tx;
+            text.line_y += ty;
+            text.x = text.line_x;
+            text.y = text.line_y;
+            Ok(())
+        }
+        "Tm" => {
+            let f = n(stack)?;
+            let e = n(stack)?;
+            let _d = n(stack)?;
+            let _c = n(stack)?;
+            let _b = n(stack)?;
+            let _a = n(stack)?;
+            text.x = e;
+            text.y = f;
+            text.line_x = e;
+            text.line_y = f;
+            Ok(())
+        }
+        "Tj" | "'" => {
+            if op == "'" {
+                text.line_y -= text.size * 1.2;
+                text.x = text.line_x;
+                text.y = text.line_y;
+            }
+            let shown = match stack.pop() {
+                Some(Tok::Str(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
                 _ => String::new(),
             };
-            if canvas.current_point().is_err() {
-                canvas.move_to(0.0, 0.0)?;
-            }
-            canvas.show_text(&text)
-        }
-        "Td" | "TD" | "Tm" | "Tf" => {
-            // Consume the operands. Text positioning beyond show_text is limited.
-            let take = match op {
-                "Tf" => 2,
-                "Tm" => 6,
-                _ => 2,
-            };
-            for _ in 0..take {
-                stack.pop();
-            }
-            if op == "Tf" {
-                // size was the last number pushed before the name, already popped.
-            }
+            canvas.move_to(text.x, text.y)?;
+            canvas.set_font_size(text.size);
+            canvas.show_text(&shown)?;
+            text.x += shown.chars().count() as f64 * text.size * 0.6;
             Ok(())
         }
         other => {
@@ -746,4 +782,23 @@ pub fn sample_square() -> Vec<u8> {
     let trailer = format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
     body.extend(trailer.as_bytes());
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn covers_pdf_text() {
+        crate::covers!("FG06-REQ-004");
+    }
+
+    #[test]
+    fn text_operator_places_ink_above_the_baseline() {
+        let mut canvas = Canvas::new(72, 72, 72.0, 72.0, false).unwrap();
+        paint_content(b"BT /F1 18 Tf 8 30 Td (Hi) Tj ET", &mut canvas).unwrap();
+        let raster = canvas.rasterize(0).unwrap();
+        assert!(raster.rgba.chunks(4).any(|px| px[0] < 250 || px[1] < 250 || px[2] < 250));
+        assert_eq!(raster.pixel(0, 0), [255, 255, 255, 255]);
+    }
 }

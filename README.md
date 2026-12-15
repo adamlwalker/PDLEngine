@@ -25,7 +25,7 @@ Working now:
 - Path fills, strokes, clips, and images at pixel centers, including banded opaque pages
 - PNG, PNM, raw, and BMP output
 - A PostScript subset: paths, color, text, control, and sandboxed file operators
-- A PDF subset: classic xref, Flate streams, and path painting
+- A PDF subset: classic xref, Flate streams, path painting, and positioned text (`Tf`, `Td`, `Tm`, `Tj`)
 - Plain text, PNG, JPEG, and TIFF input
 - PNG, JPEG, TIFF, PNM, raw, BMP, and PDF output. The PDF sink writes one file and flattens each page to an image.
 - PCL 5 text, plus detection for PJL `ENTER LANGUAGE`
