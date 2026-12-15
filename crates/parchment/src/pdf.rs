@@ -338,7 +338,7 @@ fn paint_content(data: &[u8], canvas: &mut Canvas) -> Result<()> {
     let mut i = 0;
     while i < tokens.len() {
         match &tokens[i] {
-            Tok::Num(_) | Tok::Name(_) | Tok::Str(_) => stack.push(tokens[i].clone()),
+            Tok::Num(_) | Tok::Name(_) | Tok::Str(_) | Tok::Array(_) => stack.push(tokens[i].clone()),
             Tok::Op(op) => {
                 apply_op(op, &mut stack, canvas, &mut text)?;
             }
@@ -353,6 +353,7 @@ enum Tok {
     Num(f64),
     Name(String),
     Str(Vec<u8>),
+    Array(Vec<Tok>),
     Op(String),
 }
 
@@ -368,6 +369,31 @@ fn tokenize(data: &[u8]) -> Result<Vec<Tok>> {
         if b == b'/' {
             c.i += 1;
             out.push(Tok::Name(c.name()));
+        } else if b == b'[' {
+            c.i += 1;
+            let mut items = Vec::new();
+            loop {
+                c.skip_content();
+                if c.i >= c.b.len() {
+                    return Err(language("E-pdf-syntax", "unclosed array"));
+                }
+                if c.b[c.i] == b']' {
+                    c.i += 1;
+                    break;
+                }
+                let item = c.b[c.i];
+                if item == b'(' {
+                    items.push(Tok::Str(c.string()?));
+                } else if item == b'+' || item == b'-' || item == b'.' || item.is_ascii_digit() {
+                    let Some(number) = c.number()? else {
+                        return Err(language("E-pdf-syntax", "bad number in array"));
+                    };
+                    items.push(Tok::Num(number));
+                } else {
+                    return Err(language("E-pdf-syntax", "unsupported array item"));
+                }
+            }
+            out.push(Tok::Array(items));
         } else if b == b'(' {
             out.push(Tok::Str(c.string()?));
         } else if b == b'+' || b == b'-' || b == b'.' || b.is_ascii_digit() {
@@ -500,6 +526,25 @@ fn apply_op(op: &str, stack: &mut Vec<Tok>, canvas: &mut Canvas, text: &mut Text
             text.y = f;
             text.line_x = e;
             text.line_y = f;
+            Ok(())
+        }
+        "TJ" => {
+            let Some(Tok::Array(items)) = stack.pop() else {
+                return Err(language("E-pdf-content", "TJ expects an array"));
+            };
+            for item in items {
+                match item {
+                    Tok::Str(bytes) => {
+                        let shown = String::from_utf8_lossy(&bytes).into_owned();
+                        canvas.move_to(text.x, text.y)?;
+                        canvas.set_font_size(text.size);
+                        canvas.show_text(&shown)?;
+                        text.x += shown.chars().count() as f64 * text.size * 0.6;
+                    }
+                    Tok::Num(adjust) => text.x -= adjust / 1000.0 * text.size,
+                    _ => {}
+                }
+            }
             Ok(())
         }
         "Tj" | "'" => {
@@ -794,6 +839,15 @@ mod tests {
     }
 
     #[test]
+    fn tj_array_places_both_strings() {
+        let mut canvas = Canvas::new(200, 80, 72.0, 72.0, false).unwrap();
+        paint_content(b"BT /F1 12 Tf 10 40 Td [(AB) -200 (CD)] TJ ET", &mut canvas).unwrap();
+        let text = crate::graphics::layout_text(canvas.text_runs(), false);
+        assert_eq!(text, "ABCD");
+        let gap = canvas.text_runs()[1].x - canvas.text_runs()[0].x;
+        assert!(gap > 12.0 * 0.6 * 2.0, "{gap}");
+    }
+
     fn text_operator_places_ink_above_the_baseline() {
         let mut canvas = Canvas::new(72, 72, 72.0, 72.0, false).unwrap();
         paint_content(b"BT /F1 18 Tf 8 30 Td (Hi) Tj ET", &mut canvas).unwrap();
