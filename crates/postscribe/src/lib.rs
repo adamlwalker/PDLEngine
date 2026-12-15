@@ -1,4 +1,4 @@
-//! Parchment engine library.
+//! postscribe engine library.
 //!
 //! Language front ends paint through the graphics model. Sinks consume that
 //! model. Documents do not choose the sandbox or open MCP sessions.
@@ -41,7 +41,7 @@ pub mod xps;
 pub use engine::{CancelToken, Engine, EngineBuilder, Input, JobDesc, JobReport, OutputDest};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const SPEC_REVISION: &str = "parchment-srs-1";
+pub const SPEC_REVISION: &str = "postscribe-srs-1";
 
 /// Feature groups compiled into this build. The catalog's review groups stay
 /// until a later commit removes them.

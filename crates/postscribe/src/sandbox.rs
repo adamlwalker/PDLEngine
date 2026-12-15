@@ -216,7 +216,7 @@ impl TempSpace {
             let mut salt = [0u8; 16];
             fill_unpredictable(&mut salt, seq);
             let name = format!(
-                "parchment-{nanos:x}-{seq:x}-{}",
+                "postscribe-{nanos:x}-{seq:x}-{}",
                 salt.iter().map(|b| format!("{b:02x}")).collect::<String>()
             );
             let path = std::env::temp_dir().join(name);
@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn file_grant_is_not_a_prefix() {
-        let dir = std::env::temp_dir().join(format!("parchment-grant-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("postscribe-grant-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let allowed = dir.join("in");
@@ -360,7 +360,7 @@ mod tests {
 
     #[test]
     fn symlink_is_checked_after_resolution() {
-        let dir = std::env::temp_dir().join(format!("parchment-link-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("postscribe-link-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("ok")).unwrap();
         let secret = dir.join("secret");

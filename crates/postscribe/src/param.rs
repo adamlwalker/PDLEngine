@@ -223,7 +223,7 @@ fn builtin(name: &str) -> Option<Value> {
         "multi-page" => Value::Bool(true),
         "tiff-compression" => Value::Name("deflate".into()),
         "jpeg-progressive" => Value::Bool(false),
-        "text-font" => Value::Name("ParchmentMono".into()),
+        "text-font" => Value::Name("postscribe-mono".into()),
         "text-size" => Value::Real(10.0),
         "text-margin" => Value::Real(36.0),
         "text-columns" => Value::Int(1),
@@ -515,22 +515,22 @@ fn is_off(value: &str) -> bool {
 pub fn apply_env(store: &mut Store, env: &[(String, String)]) -> Result<()> {
     for (key, value) in env {
         match key.as_str() {
-            "PARCHMENT_PAPER" => store.set_text("paper", value)?,
-            "PARCHMENT_DEFAULT_SINK" => store.set_text("default-sink", value)?,
-            "PARCHMENT_RESOURCE_PATH" => {
+            "POSTSCRIBE_PAPER" => store.set_text("paper", value)?,
+            "POSTSCRIBE_DEFAULT_SINK" => store.set_text("default-sink", value)?,
+            "POSTSCRIBE_RESOURCE_PATH" => {
                 let items = std::env::split_paths(value)
                     .map(|p| Value::Str(p.to_string_lossy().into_owned()))
                     .collect();
                 store.set("resource-path", Value::List(items))?;
             }
-            "PARCHMENT_FONT_PATH" => {
+            "POSTSCRIBE_FONT_PATH" => {
                 let items = std::env::split_paths(value)
                     .map(|p| Value::Str(p.to_string_lossy().into_owned()))
                     .collect();
                 store.set("font-path", Value::List(items))?;
             }
-            "PARCHMENT_FONTMAP" | "PARCHMENT_CID_FALLBACK_PATH" | "PARCHMENT_CID_FALLBACK_FONT"
-            | "PARCHMENT_CONFIG" | "PARCHMENT_MCP_CONFIG" => {
+            "POSTSCRIBE_FONTMAP" | "POSTSCRIBE_CID_FALLBACK_PATH" | "POSTSCRIBE_CID_FALLBACK_FONT"
+            | "POSTSCRIBE_CONFIG" | "POSTSCRIBE_MCP_CONFIG" => {
                 // Recorded for the layers that consume them. Not a free parameter.
             }
             _ => {}
@@ -570,7 +570,7 @@ mod tests {
         apply_site(&mut site, "paper = \"a4\"\nquiet = true\n").unwrap();
         apply_env(
             &mut site,
-            &[("PARCHMENT_PAPER".into(), "legal".into())],
+            &[("POSTSCRIBE_PAPER".into(), "legal".into())],
         )
         .unwrap();
         assert_eq!(site.name("paper").unwrap(), "legal");

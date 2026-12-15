@@ -2,8 +2,8 @@
 # Tests name the pin they exercise. See the product specification for the contract.
 
 [product]
-name = "parchment"
-spec-revision = "parchment-srs-1"
+name = "postscribe"
+spec-revision = "postscribe-srs-1"
 numeric-format = "ieee754-binary64"
 
 [pins]

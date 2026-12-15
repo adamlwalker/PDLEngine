@@ -1,4 +1,4 @@
-//! The `parchment` program. It fills a job description and calls the library.
+//! The `postscribe` program. It fills a job description and calls the library.
 
 use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
@@ -36,7 +36,7 @@ pub fn execute(
     match execute_inner(args, stdin_is_terminal, stdin, env, stdout, stderr) {
         Ok(code) => code,
         Err(err) => {
-            let _ = writeln!(stderr, "parchment: {err}");
+            let _ = writeln!(stderr, "postscribe: {err}");
             err.exit_code()
         }
     }
@@ -143,7 +143,7 @@ fn execute_inner(
     }
     if !parsed.quiet {
         for warning in &report.warnings {
-            let _ = writeln!(stderr, "parchment: {}: {}", warning.code, warning.message);
+            let _ = writeln!(stderr, "postscribe: {}: {}", warning.code, warning.message);
         }
     }
     stdout.extend_from_slice(&report.stdout);
@@ -154,7 +154,7 @@ fn execute_inner(
 }
 
 fn config_path(env: &[(String, String)]) -> Option<PathBuf> {
-    env.iter().find(|(k, _)| k == "PARCHMENT_CONFIG").map(|(_, v)| PathBuf::from(v))
+    env.iter().find(|(k, _)| k == "POSTSCRIBE_CONFIG").map(|(_, v)| PathBuf::from(v))
 }
 
 struct Parsed {
@@ -294,9 +294,9 @@ pub fn help_text() -> String {
     let groups = FEATURE_GROUPS.join(", ");
     format!(
         "\
-parchment {VERSION} — read a page description and paint it
+postscribe {VERSION} — read a page description and paint it
 
-Usage: parchment [options] [files...]
+Usage: postscribe [options] [files...]
 
 Options:
   -h, --help                 Show this help and exit 0
@@ -336,7 +336,7 @@ fn mcp_command(
     stderr: &mut Vec<u8>,
 ) -> crate::error::Result<i32> {
     let mut builder = Engine::builder();
-    if let Some((_, path)) = env.iter().find(|(key, _)| key == "PARCHMENT_MCP_CONFIG") {
+    if let Some((_, path)) = env.iter().find(|(key, _)| key == "POSTSCRIBE_MCP_CONFIG") {
         let text = fs::read_to_string(path).map_err(|err| crate::error::io("E-mcp-config", err.to_string()))?;
         builder.apply_mcp_config(&text)?;
     }
@@ -381,7 +381,7 @@ fn mcp_command(
 
 pub fn version_text() -> String {
     format!(
-        "parchment {VERSION}\nspec {SPEC_REVISION}\ngroups {}\n",
+        "postscribe {VERSION}\nspec {SPEC_REVISION}\ngroups {}\n",
         FEATURE_GROUPS.join(" ")
     )
 }
@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn mcp_list_servers_prints_no_token() {
-        let dir = std::env::temp_dir().join(format!("parchment-mcp-cli-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("postscribe-mcp-cli-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let config = dir.join("mcp.conf");
@@ -465,7 +465,7 @@ mod tests {
             &["mcp".into(), "list-servers".into()],
             true,
             b"",
-            &[("PARCHMENT_MCP_CONFIG".into(), config.display().to_string())],
+            &[("POSTSCRIBE_MCP_CONFIG".into(), config.display().to_string())],
             &mut out,
             &mut err,
         );

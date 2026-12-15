@@ -260,7 +260,7 @@ impl Session {
                 ("protocolVersion", Json::string(PROTOCOL_VERSION)),
                 ("capabilities", Json::object([])),
                 ("clientInfo", Json::object([
-                    ("name", Json::string("parchment")),
+                    ("name", Json::string("postscribe")),
                     ("version", Json::string(crate::VERSION)),
                 ])),
             ])),
@@ -273,7 +273,7 @@ impl Session {
         if version != PROTOCOL_VERSION {
             return Err(unsupported(
                 "E-mcp-version",
-                format!("MCP server speaks `{version}`, parchment speaks `{PROTOCOL_VERSION}`"),
+                format!("MCP server speaks `{version}`, postscribe speaks `{PROTOCOL_VERSION}`"),
             ));
         }
         session.notify(&Json::object([
@@ -720,7 +720,7 @@ header = Authorization=Bearer super-secret-token
 
     #[test]
     fn stdio_server_lists_tools() {
-        let dir = std::env::temp_dir().join(format!("parchment-mcp-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("postscribe-mcp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("mock.py");

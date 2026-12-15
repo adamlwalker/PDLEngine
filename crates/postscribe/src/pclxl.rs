@@ -691,7 +691,7 @@ mod tests {
 
     #[test]
     fn stream_name_does_not_touch_a_sentinel() {
-        let dir = std::env::temp_dir().join(format!("parchment-xl-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("postscribe-xl-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let sentinel = dir.join("secret");

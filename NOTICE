@@ -1,4 +1,4 @@
-Parchment
+postscribe
 Copyright 2026 Adam Walker
 
 This product is licensed under the Apache License, Version 2.0.
@@ -6,8 +6,8 @@ You may obtain a copy of the License in the LICENSE file or at
 
     http://www.apache.org/licenses/LICENSE-2.0
 
-The built-in faces (ParchmentSerif, ParchmentSans, ParchmentMono, and
-ParchmentSymbol) are original geometric outlines shipped with this tree.
+The built-in faces (postscribe-serif, postscribe-sans, postscribe-mono, and
+postscribe-symbol) are original geometric outlines shipped with this tree.
 They are not a clone of any other foundry's drawings.
 
 Third-party crates are used under their own licenses. Run

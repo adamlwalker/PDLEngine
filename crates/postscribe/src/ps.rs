@@ -320,13 +320,13 @@ fn op(name: &str, canvas: &mut Canvas, host: &mut dyn Host, vm: &mut Vm) -> Resu
                 Obj::Str(b) => String::from_utf8_lossy(&b).into_owned(),
                 _ => return Err(language("E-ps-typecheck", "findfont expects a name")),
             };
-            if name != "ParchmentMono" && name != "Courier" {
+            if name != "postscribe-mono" && name != "Courier" {
                 host.warn(Warning::new(
                     "W-font-substituted",
-                    format!("{name} was replaced by ParchmentMono"),
+                    format!("{name} was replaced by postscribe-mono"),
                 ));
             }
-            push(vm, Obj::Font("ParchmentMono".into(), 1.0))
+            push(vm, Obj::Font("postscribe-mono".into(), 1.0))
         }
         "scalefont" => {
             let size = num(&pop(vm)?)?;

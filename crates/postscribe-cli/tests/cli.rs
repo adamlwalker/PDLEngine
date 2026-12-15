@@ -1,7 +1,7 @@
 use std::process::Command;
 
 fn bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_parchment"))
+    Command::new(env!("CARGO_BIN_EXE_postscribe"))
 }
 
 #[test]
@@ -17,12 +17,12 @@ fn help_and_version_from_the_binary() {
     assert!(version.status.success());
     let text = String::from_utf8(version.stdout).unwrap();
     assert!(text.contains("FG-19"));
-    assert!(text.starts_with("parchment "));
+    assert!(text.starts_with("postscribe "));
 }
 
 #[test]
 fn renders_postscript_to_png() {
-    let dir = std::env::temp_dir().join(format!("parchment-cli-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("postscribe-cli-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let src = dir.join("box.ps");

@@ -1,16 +1,16 @@
 [package]
-name = "parchment-cli"
+name = "postscribe-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Command-line adapter for the Parchment engine."
+description = "Command-line adapter for the postscribe engine."
 
 [[bin]]
-name = "parchment"
+name = "postscribe"
 path = "src/main.rs"
 
 [dependencies]
-parchment = { path = "../parchment" }
+postscribe = { path = "../postscribe" }

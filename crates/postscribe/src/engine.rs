@@ -131,7 +131,7 @@ impl EngineBuilder {
             .map(|(_, v)| v.as_str())
             .unwrap_or("C");
         let metric = geometry::locale_is_metric(tag);
-        if metric && !self.params.contains("paper") && !env.iter().any(|(k, _)| k == "PARCHMENT_PAPER")
+        if metric && !self.params.contains("paper") && !env.iter().any(|(k, _)| k == "POSTSCRIBE_PAPER")
         {
             self.params.set("paper", Value::Name("a4".into()))?;
         }
@@ -1211,7 +1211,7 @@ mod tests {
 
     #[test]
     fn document_cannot_read_a_sentinel() {
-        let dir = std::env::temp_dir().join(format!("parchment-sentinel-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("postscribe-sentinel-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let sentinel = dir.join("secret");
