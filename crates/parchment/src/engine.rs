@@ -269,6 +269,7 @@ impl Engine {
             secrets: &secrets,
             tiff_pages: Vec::new(),
             pdf_pages: Vec::new(),
+            text_pages: Vec::new(),
         };
 
         if loaded.is_empty() {
@@ -296,6 +297,7 @@ impl Engine {
         }
         host.flush_tiff()?;
         host.flush_pdf()?;
+        host.flush_text()?;
         report.pages_emitted = host.next_emit;
         Ok(report)
     }
@@ -551,6 +553,7 @@ struct JobHost<'a> {
     secrets: &'a [Vec<u8>],
     tiff_pages: Vec<crate::graphics::Raster>,
     pdf_pages: Vec<crate::graphics::Raster>,
+    text_pages: Vec<String>,
 }
 
 impl JobHost<'_> {
@@ -586,9 +589,27 @@ impl JobHost<'_> {
     }
 
     fn emit_raster(&mut self, raster: crate::graphics::Raster, source: u32) -> Result<()> {
+        self.emit_painted(raster, &[], source)
+    }
+
+    fn emit_painted(
+        &mut self,
+        raster: crate::graphics::Raster,
+        runs: &[crate::graphics::TextRun],
+        source: u32,
+    ) -> Result<()> {
         self.cancel.check()?;
         if self.next_emit >= self.params.int("max-pages")? as u32 {
             return Err(limit("E-max-pages", "max-pages was hit"));
+        }
+        if self.sink == "text" {
+            let raw = self.params.name("text-layout")? == "raw";
+            let page = crate::graphics::layout_text(runs, raw);
+            for _ in 0..self.copies {
+                self.next_emit += 1;
+                self.text_pages.push(page.clone());
+            }
+            return Ok(());
         }
         let format = PixelFormat::parse(&self.params.name("pixel-format")?)?;
         let level = self.params.int("png-level")?.clamp(0, 9) as u32;
@@ -655,6 +676,23 @@ impl JobHost<'_> {
             }
         }
         Ok(())
+    }
+
+    fn flush_text(&mut self) -> Result<()> {
+        if self.text_pages.is_empty() {
+            return Ok(());
+        }
+        let mut bytes = Vec::new();
+        if self.params.bool("text-bom")? {
+            bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        }
+        for (index, page) in self.text_pages.iter().enumerate() {
+            if index > 0 {
+                bytes.push(b'\n');
+            }
+            bytes.extend_from_slice(page.as_bytes());
+        }
+        self.write_document(bytes, 0, 0, Vec::new(), "W-text-page-field")
     }
 
     fn flush_pdf(&mut self) -> Result<()> {
@@ -758,7 +796,8 @@ impl JobHost<'_> {
 
 impl pclxl::Host for JobHost<'_> {
     fn emit(&mut self, canvas: &Canvas, source_page: u32) -> Result<()> {
-        self.emit_raster(canvas.rasterize(0)?, source_page)
+        let runs = canvas.text_runs().to_vec();
+        self.emit_painted(canvas.rasterize(0)?, &runs, source_page)
     }
     fn should_paint(&self, source_page: u32) -> bool {
         self.page_list.selects_streaming(source_page)
@@ -780,7 +819,8 @@ impl pclxl::Host for JobHost<'_> {
 impl ps::Host for JobHost<'_> {
     fn emit(&mut self, canvas: &Canvas, source_page: u32) -> Result<()> {
         let band = self.params.int("band-height")?.max(0) as u32;
-        self.emit_raster(canvas.rasterize(band)?, source_page)
+        let runs = canvas.text_runs().to_vec();
+        self.emit_painted(canvas.rasterize(band)?, &runs, source_page)
     }
     fn should_paint(&self, source_page: u32) -> bool {
         self.page_list.selects_streaming(source_page)
@@ -831,7 +871,8 @@ impl pdf::Host for JobHost<'_> {
         self.page_list.random_access(count)
     }
     fn emit(&mut self, canvas: Canvas, source: u32) -> Result<()> {
-        self.emit_raster(canvas.rasterize(0)?, source)
+        let runs = canvas.text_runs().to_vec();
+        self.emit_painted(canvas.rasterize(0)?, &runs, source)
     }
     fn warn(&mut self, warning: Warning) {
         JobHost::warn(self, warning);
@@ -867,7 +908,8 @@ impl text::Host for JobHost<'_> {
         self.page_list.selects_streaming(source_page)
     }
     fn emit(&mut self, canvas: Canvas, source: u32) -> Result<()> {
-        self.emit_raster(canvas.rasterize(0)?, source)
+        let runs = canvas.text_runs().to_vec();
+        self.emit_painted(canvas.rasterize(0)?, &runs, source)
     }
     fn warn(&mut self, warning: Warning) {
         JobHost::warn(self, warning);
@@ -997,6 +1039,23 @@ mod tests {
         assert_eq!(report.pages[0].source, 2);
         assert_eq!(report.pages[0].rgba[2], 255);
         assert_eq!(report.pages[0].rgba[0], 0);
+    }
+
+    #[test]
+    fn text_sink_reads_top_to_bottom() {
+        crate::covers!("FG16-REQ-013", "FG14-REQ-010");
+        let mut engine = Engine::builder().build();
+        let program = "%!PS\n/Courier findfont 12 scalefont setfont 10 20 moveto (Low) show 10 50 moveto (High) show showpage\n";
+        let mut job = square_job(program);
+        job.sink = "text".into();
+        let report = engine.run(job).unwrap();
+        let text = String::from_utf8(report.pages[0].png.clone()).unwrap();
+        assert_eq!(text, "High\nLow");
+        let mut raw = square_job(program);
+        raw.sink = "text".into();
+        raw.overlay.set_text("text-layout", "raw").unwrap();
+        let report = engine.run(raw).unwrap();
+        assert_eq!(String::from_utf8(report.pages[0].png.clone()).unwrap(), "LowHigh");
     }
 
     #[test]

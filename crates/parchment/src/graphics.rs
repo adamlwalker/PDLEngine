@@ -201,6 +201,52 @@ pub struct Canvas {
     transparent: bool,
     pub marked: bool,
     used_transparency: bool,
+    text_runs: Vec<TextRun>,
+}
+
+/// Order text events for the text sink.
+/// Reading order groups baselines within half a font size, top to bottom, then left to right.
+pub fn layout_text(runs: &[TextRun], raw: bool) -> String {
+    if raw {
+        return runs.iter().map(|run| run.text.as_str()).collect();
+    }
+    let mut order: Vec<usize> = (0..runs.len()).collect();
+    order.sort_by(|&a, &b| {
+        runs[b].y
+            .partial_cmp(&runs[a].y)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| runs[a].x.partial_cmp(&runs[b].x).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    for index in order {
+        let run = &runs[index];
+        let same_line = lines.last().is_some_and(|line: &Vec<usize>| {
+            let anchor = &runs[line[0]];
+            (anchor.y - run.y).abs() <= anchor.size.min(run.size) * 0.5
+        });
+        if same_line {
+            lines.last_mut().unwrap().push(index);
+        } else {
+            lines.push(vec![index]);
+        }
+    }
+    lines
+        .into_iter()
+        .map(|mut line| {
+            line.sort_by(|&a, &b| runs[a].x.partial_cmp(&runs[b].x).unwrap_or(std::cmp::Ordering::Equal));
+            line.into_iter().map(|index| runs[index].text.as_str()).collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// One text painting event, in user space. `y` is the baseline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextRun {
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
+    pub size: f64,
 }
 
 impl Canvas {
@@ -245,6 +291,7 @@ impl Canvas {
             transparent,
             marked: false,
             used_transparency: false,
+            text_runs: Vec::new(),
         })
     }
 
@@ -473,9 +520,21 @@ impl Canvas {
     }
 
     /// Draw `text` in the built-in face at the current point and advance.
+    pub fn text_runs(&self) -> &[TextRun] {
+        &self.text_runs
+    }
+
     pub fn show_text(&mut self, text: &str) -> Result<()> {
         let start = self.current_point().unwrap_or(Point { x: 0.0, y: 0.0 });
         let size = self.gs.font_size;
+        if !self.suppress && !text.is_empty() {
+            self.text_runs.push(TextRun {
+                text: text.to_string(),
+                x: start.x,
+                y: start.y,
+                size,
+            });
+        }
         let cell = size * 0.6;
         let mut pen = start.x;
         for ch in text.chars() {
@@ -499,6 +558,7 @@ impl Canvas {
 
     pub fn erase_page(&mut self) {
         self.ops.clear();
+        self.text_runs.clear();
         self.marked = false;
     }
 

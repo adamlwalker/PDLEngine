@@ -28,6 +28,7 @@ Working now:
 - A PDF subset: classic xref, Flate streams, path painting, and positioned text (`Tf`, `Td`, `Tm`, `Tj`)
 - Plain text, PNG, JPEG, and TIFF input
 - PNG, JPEG, TIFF, PNM, raw, BMP, and PDF output. The PDF sink writes one file and flattens each page to an image.
+- A text sink that writes shown Unicode in reading order, or in paint order with `text-layout=raw`
 - PCL 5 text, plus detection for PJL `ENTER LANGUAGE`
 - XPS fixed-page paths. DIP coordinates are converted to y-up points
 - The `parchment` command, including help, version, and exit classes
