@@ -790,6 +790,7 @@ struct TextPos {
     line_x: f64,
     line_y: f64,
     size: f64,
+    codes: HashMap<Vec<u8>, String>,
 }
 
 struct PaintCtx<'a> {
@@ -819,7 +820,14 @@ fn paint_content(data: &[u8], canvas: &mut Canvas) -> Result<()> {
 fn paint_stream(data: &[u8], canvas: &mut Canvas, ctx: &mut PaintCtx<'_>) -> Result<()> {
     let tokens = tokenize(data, ctx.repair)?;
     let mut stack: Vec<Tok> = Vec::new();
-    let mut text = TextPos { x: 0.0, y: 0.0, line_x: 0.0, line_y: 0.0, size: 12.0 };
+    let mut text = TextPos {
+        x: 0.0,
+        y: 0.0,
+        line_x: 0.0,
+        line_y: 0.0,
+        size: 12.0,
+        codes: HashMap::new(),
+    };
     let mut i = 0;
     while i < tokens.len() {
         match &tokens[i] {
@@ -917,6 +925,14 @@ fn tokenize(data: &[u8], repair: bool) -> Result<Vec<Tok>> {
             out.push(Tok::Array(items));
         } else if b == b'(' {
             out.push(Tok::Str(c.string()?));
+        } else if b == b'<' {
+            if c.b.get(c.i + 1) == Some(&b'<') {
+                return Err(language(
+                    "E-pdf-syntax",
+                    "content dictionaries are not in this build",
+                ));
+            }
+            out.push(Tok::Str(c.hex_string()?));
         } else if b == b'+' || b == b'-' || b == b'.' || b.is_ascii_digit() {
             if let Some(n) = c.number()? {
                 out.push(Tok::Num(n));
@@ -1097,8 +1113,12 @@ fn apply_op(
         "ET" => Ok(()),
         "Tf" => {
             let size = n(stack)?;
-            stack.pop();
+            let name = match stack.pop() {
+                Some(Tok::Name(name)) => name,
+                _ => String::new(),
+            };
             text.size = size;
+            text.codes = font_codes(ctx, &name);
             canvas.set_font_size(size);
             Ok(())
         }
@@ -1154,7 +1174,7 @@ fn apply_op(
             for item in items {
                 match item {
                     Tok::Str(bytes) => {
-                        let shown = String::from_utf8_lossy(&bytes).into_owned();
+                        let shown = codes_to_text(&bytes, &text.codes);
                         show_pdf_text(canvas, text, &shown)?;
                     }
                     Tok::Num(adjust) => {
@@ -1169,7 +1189,7 @@ fn apply_op(
         "Tj" | "'" | "\"" => {
             if op == "\"" {
                 let shown = match stack.pop() {
-                    Some(Tok::Str(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+                    Some(Tok::Str(bytes)) => codes_to_text(&bytes, &text.codes),
                     _ => String::new(),
                 };
                 let char_space = n(stack)?;
@@ -1184,7 +1204,7 @@ fn apply_op(
                 next_line(text, canvas);
             }
             let shown = match stack.pop() {
-                Some(Tok::Str(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+                Some(Tok::Str(bytes)) => codes_to_text(&bytes, &text.codes),
                 _ => String::new(),
             };
             show_pdf_text(canvas, text, &shown)?;
@@ -1213,6 +1233,233 @@ fn next_line(text: &mut TextPos, canvas: &Canvas) {
     text.line_y -= canvas.leading();
     text.x = text.line_x;
     text.y = text.line_y;
+}
+
+fn codes_to_text(bytes: &[u8], codes: &HashMap<Vec<u8>, String>) -> String {
+    if codes.is_empty() {
+        return bytes.iter().copied().map(win_ansi).collect();
+    }
+    let width = codes.keys().map(Vec::len).max().unwrap_or(1).max(1);
+    let mut out = String::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if width > 1 && index + width <= bytes.len() {
+            let key = bytes[index..index + width].to_vec();
+            if let Some(text) = codes.get(&key) {
+                out.push_str(text);
+                index += width;
+                continue;
+            }
+        }
+        let key = vec![bytes[index]];
+        if let Some(text) = codes.get(&key) {
+            out.push_str(text);
+        } else {
+            out.push(win_ansi(bytes[index]));
+        }
+        index += 1;
+    }
+    out
+}
+
+fn win_ansi(byte: u8) -> char {
+    match byte {
+        0x80 => '\u{20AC}',
+        0x82 => '\u{201A}',
+        0x83 => '\u{0192}',
+        0x84 => '\u{201E}',
+        0x85 => '\u{2026}',
+        0x86 => '\u{2020}',
+        0x87 => '\u{2021}',
+        0x88 => '\u{02C6}',
+        0x89 => '\u{2030}',
+        0x8A => '\u{0160}',
+        0x8B => '\u{2039}',
+        0x8C => '\u{0152}',
+        0x8E => '\u{017D}',
+        0x91 => '\u{2018}',
+        0x92 => '\u{2019}',
+        0x93 => '\u{201C}',
+        0x94 => '\u{201D}',
+        0x95 => '\u{2022}',
+        0x96 => '\u{2013}',
+        0x97 => '\u{2014}',
+        0x98 => '\u{02DC}',
+        0x99 => '\u{2122}',
+        0x9A => '\u{0161}',
+        0x9B => '\u{203A}',
+        0x9C => '\u{0153}',
+        0x9E => '\u{017E}',
+        0x9F => '\u{0178}',
+        0x81 | 0x8D | 0x8F | 0x90 | 0x9D => '\u{FFFD}',
+        other => char::from_u32(u32::from(other)).unwrap_or('\u{FFFD}'),
+    }
+}
+
+fn font_codes(ctx: &PaintCtx<'_>, name: &str) -> HashMap<Vec<u8>, String> {
+    let Some(fonts) = dict_get(ctx.resources, "Font") else {
+        return HashMap::new();
+    };
+    let Ok(fonts) = resolve(ctx.doc, Some(fonts)) else {
+        return HashMap::new();
+    };
+    let Some(fonts) = dict_of(&fonts) else {
+        return HashMap::new();
+    };
+    let Some(font) = dict_get(fonts, name) else {
+        return HashMap::new();
+    };
+    let Ok(font) = resolve(ctx.doc, Some(font)) else {
+        return HashMap::new();
+    };
+    let Some(dict) = dict_of(&font) else {
+        return HashMap::new();
+    };
+    let Some(map) = dict_get(dict, "ToUnicode") else {
+        return HashMap::new();
+    };
+    let Ok(map) = resolve(ctx.doc, Some(map)) else {
+        return HashMap::new();
+    };
+    match map {
+        Obj::Stream { data, .. } => parse_tounicode(&data),
+        _ => HashMap::new(),
+    }
+}
+
+fn parse_tounicode(data: &[u8]) -> HashMap<Vec<u8>, String> {
+    let text = String::from_utf8_lossy(data);
+    let mut map = HashMap::new();
+    let mut mode = 0u8;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("beginbfchar") {
+            mode = 1;
+            continue;
+        }
+        if line.starts_with("endbfchar") || line.starts_with("endbfrange") {
+            mode = 0;
+            continue;
+        }
+        if line.starts_with("beginbfrange") {
+            mode = 2;
+            continue;
+        }
+        if mode == 1 {
+            let codes = hex_tokens(line);
+            if codes.len() >= 2 {
+                map.insert(codes[0].clone(), utf16_string(&codes[1]));
+            }
+        } else if mode == 2 {
+            apply_cmap_range(&mut map, line);
+        }
+    }
+    map
+}
+
+fn apply_cmap_range(map: &mut HashMap<Vec<u8>, String>, line: &str) {
+    let codes = hex_tokens(line);
+    if codes.len() < 3 {
+        return;
+    }
+    let start = &codes[0];
+    let end = &codes[1];
+    if line.contains('[') {
+        for (offset, dest) in codes.iter().skip(2).enumerate() {
+            let mut code = start.clone();
+            bump_bytes(&mut code, offset);
+            map.insert(code, utf16_string(dest));
+        }
+        return;
+    }
+    let mut code = start.clone();
+    let mut dest = codes[2].clone();
+    for _ in 0..4096 {
+        map.insert(code.clone(), utf16_string(&dest));
+        if &code == end {
+            break;
+        }
+        if !bump_bytes(&mut code, 1) || !bump_bytes(&mut dest, 1) {
+            break;
+        }
+    }
+}
+
+fn hex_tokens(line: &str) -> Vec<Vec<u8>> {
+    let bytes = line.as_bytes();
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'<' {
+            index += 1;
+            let start = index;
+            while index < bytes.len() && bytes[index] != b'>' {
+                index += 1;
+            }
+            if let Some(decoded) = hex_bytes(&bytes[start..index]) {
+                out.push(decoded);
+            }
+        }
+        index += 1;
+    }
+    out
+}
+
+fn hex_bytes(text: &[u8]) -> Option<Vec<u8>> {
+    let mut nibbles = Vec::new();
+    for byte in text {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        let nibble = match byte {
+            b'0'..=b'9' => byte - b'0',
+            b'A'..=b'F' => byte - b'A' + 10,
+            b'a'..=b'f' => byte - b'a' + 10,
+            _ => return None,
+        };
+        nibbles.push(nibble);
+    }
+    if nibbles.len() % 2 == 1 {
+        nibbles.push(0);
+    }
+    Some(
+        nibbles
+            .chunks(2)
+            .map(|pair| (pair[0] << 4) | pair[1])
+            .collect(),
+    )
+}
+
+fn utf16_string(bytes: &[u8]) -> String {
+    if bytes.len() == 1 {
+        return win_ansi(bytes[0]).to_string();
+    }
+    let units: Vec<u16> = bytes
+        .chunks(2)
+        .filter(|pair| pair.len() == 2)
+        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+fn bump_bytes(bytes: &mut [u8], steps: usize) -> bool {
+    for _ in 0..steps {
+        let mut index = bytes.len();
+        let mut carry = true;
+        while carry && index > 0 {
+            index -= 1;
+            if bytes[index] == 255 {
+                bytes[index] = 0;
+            } else {
+                bytes[index] += 1;
+                carry = false;
+            }
+        }
+        if carry {
+            return false;
+        }
+    }
+    true
 }
 
 fn show_pdf_text(canvas: &mut Canvas, text: &mut TextPos, shown: &str) -> Result<()> {
@@ -1845,6 +2092,35 @@ impl<'a> Cursor<'a> {
         Ok(())
     }
 
+    fn hex_string(&mut self) -> Result<Vec<u8>> {
+        self.i += 1;
+        let mut nibbles = Vec::new();
+        while self.i < self.b.len() {
+            let byte = self.b[self.i];
+            self.i += 1;
+            if byte == b'>' {
+                break;
+            }
+            if byte.is_ascii_whitespace() {
+                continue;
+            }
+            let nibble = match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'A'..=b'F' => byte - b'A' + 10,
+                b'a'..=b'f' => byte - b'a' + 10,
+                _ => return Err(language("E-pdf-syntax", "bad hex string")),
+            };
+            nibbles.push(nibble);
+        }
+        if nibbles.len() % 2 == 1 {
+            nibbles.push(0);
+        }
+        Ok(nibbles
+            .chunks(2)
+            .map(|pair| (pair[0] << 4) | pair[1])
+            .collect())
+    }
+
     fn string(&mut self) -> Result<Vec<u8>> {
         self.i += 1;
         let mut out = Vec::new();
@@ -2010,6 +2286,7 @@ mod tests {
     struct Capture {
         repair: bool,
         raster: Option<crate::graphics::Raster>,
+        text: String,
         warnings: Vec<Warning>,
     }
 
@@ -2039,6 +2316,7 @@ mod tests {
             Ok((1..=count).collect())
         }
         fn emit(&mut self, canvas: Canvas, _source: u32) -> Result<()> {
+            self.text = crate::graphics::layout_text(canvas.text_runs(), false);
             self.raster = Some(canvas.rasterize(0)?);
             Ok(())
         }
@@ -2079,7 +2357,7 @@ mod tests {
     }
 
     fn paint(bytes: &[u8], repair: bool) -> Result<Capture> {
-        let mut host = Capture { repair, raster: None, warnings: Vec::new() };
+        let mut host = Capture { repair, raster: None, text: String::new(), warnings: Vec::new() };
         run(bytes, &mut host)?;
         Ok(host)
     }
@@ -2631,5 +2909,28 @@ mod tests {
             panic!("stream was not parsed");
         };
         assert_eq!(data, payload);
+    }
+
+    #[test]
+    fn win_ansi_and_tounicode_decode_shown_text() {
+        let mut canvas = Canvas::new(120, 40, 72.0, 72.0, false).unwrap();
+        let mut program = b"BT /F1 12 Tf 10 10 Td (".to_vec();
+        program.push(0x80);
+        program.extend_from_slice(b") Tj ET");
+        paint_content(&program, &mut canvas).unwrap();
+        assert_eq!(crate::graphics::layout_text(canvas.text_runs(), false), "\u{20AC}");
+
+        let cmap = b"beginbfchar\n<41> <0042>\nendbfchar\nbeginbfrange\n<42> <44> <0058>\nendbfrange\n";
+        let content = b"BT /F1 12 Tf 10 20 Td (ABCD) Tj ET";
+        let bytes = assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 40] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", content),
+            b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>\nendobj\n".to_vec(),
+            stream_obj(6, "", cmap),
+        ]);
+        let host = paint(&bytes, true).unwrap();
+        assert_eq!(host.text, "BXYZ");
     }
 }
