@@ -848,6 +848,7 @@ mod tests {
         assert!(gap > 12.0 * 0.6 * 2.0, "{gap}");
     }
 
+    #[test]
     fn text_operator_places_ink_above_the_baseline() {
         let mut canvas = Canvas::new(72, 72, 72.0, 72.0, false).unwrap();
         paint_content(b"BT /F1 18 Tf 8 30 Td (Hi) Tj ET", &mut canvas).unwrap();

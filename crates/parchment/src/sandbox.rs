@@ -3,7 +3,9 @@
 //! A directory grant is only a path that ends with a separator.
 
 use std::fs;
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{io, security, usage, Error, Result};
@@ -205,24 +207,35 @@ pub struct TempSpace {
 
 impl TempSpace {
     pub fn create() -> Result<Self> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let mut salt = [0u8; 16];
-        fill_unpredictable(&mut salt);
-        let name = format!(
-            "parchment-{nanos:x}-{}",
-            salt.iter().map(|b| format!("{b:02x}")).collect::<String>()
-        );
-        let path = std::env::temp_dir().join(name);
-        fs::create_dir(&path).map_err(|err| io("E-temp", format!("cannot create temp dir: {err}")))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
+        for _ in 0..8 {
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let mut salt = [0u8; 16];
+            fill_unpredictable(&mut salt, seq);
+            let name = format!(
+                "parchment-{nanos:x}-{seq:x}-{}",
+                salt.iter().map(|b| format!("{b:02x}")).collect::<String>()
+            );
+            let path = std::env::temp_dir().join(name);
+            match fs::create_dir(&path) {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
+                    }
+                    return Ok(Self { path });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(io("E-temp", format!("cannot create temp dir: {err}")));
+                }
+            }
         }
-        Ok(Self { path })
+        Err(io("E-temp", "cannot create temp dir: name collided"))
     }
 
     pub fn path(&self) -> &Path {
@@ -240,10 +253,16 @@ impl Drop for TempSpace {
     }
 }
 
-fn fill_unpredictable(buf: &mut [u8]) {
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn fill_unpredictable(buf: &mut [u8], seq: u64) {
     // Engine bookkeeping, not a value a document can observe.
-    let mut state = std::process::id() as u64;
-    state = state.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    // RandomState is seeded from the operating system. The counter keeps
+    // parallel jobs in one process from sharing a name.
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    seq.hash(&mut hasher);
+    std::process::id().hash(&mut hasher);
+    let mut state = hasher.finish();
     for (i, byte) in buf.iter_mut().enumerate() {
         state = state
             .wrapping_mul(0xBF58_476D_1CE4_E5B9)
@@ -284,6 +303,30 @@ mod tests {
             "FG19-REQ-008",
             "SHR-014"
         );
+    }
+
+    #[test]
+    fn parallel_temp_dirs_have_distinct_names() {
+        let mut threads = Vec::new();
+        for _ in 0..8 {
+            threads.push(std::thread::spawn(|| {
+                let first = TempSpace::create().unwrap();
+                let second = TempSpace::create().unwrap();
+                assert_ne!(first.path(), second.path());
+                assert!(first.path().is_dir());
+                (first.path().to_path_buf(), second.path().to_path_buf())
+            }));
+        }
+        let mut paths = Vec::new();
+        for thread in threads {
+            let (a, b) = thread.join().unwrap();
+            paths.push(a);
+            paths.push(b);
+        }
+        paths.sort();
+        let count = paths.len();
+        paths.dedup();
+        assert_eq!(paths.len(), count);
     }
 
     #[test]

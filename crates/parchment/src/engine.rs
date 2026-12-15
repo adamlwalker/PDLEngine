@@ -1167,6 +1167,7 @@ mod tests {
         assert!(empty_text.contains("empty=true"), "{empty_text}");
     }
 
+    #[test]
     fn text_sink_reads_top_to_bottom() {
         crate::covers!("FG16-REQ-013", "FG14-REQ-010");
         let mut engine = Engine::builder().build();
