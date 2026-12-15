@@ -9,6 +9,7 @@ use crate::error::Class;
 use crate::param::Store;
 use crate::{FEATURE_GROUPS, SINKS, SPEC_REVISION, VERSION};
 
+/// Runs the `postscribe` process and returns the exit status.
 pub fn run_process() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut stdin = Vec::new();
@@ -25,7 +26,7 @@ pub fn run_process() -> i32 {
     code
 }
 
-pub fn execute(
+pub(crate) fn execute(
     args: &[String],
     stdin_is_terminal: bool,
     stdin: &[u8],
@@ -391,7 +392,7 @@ fn mcp_command(
     }
 }
 
-pub fn version_text() -> String {
+pub(crate) fn version_text() -> String {
     format!(
         "postscribe {VERSION}\nspec {SPEC_REVISION}\ngroups {}\n",
         FEATURE_GROUPS.join(" ")

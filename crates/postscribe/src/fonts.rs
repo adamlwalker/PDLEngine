@@ -18,6 +18,7 @@ pub fn canonical(name: &str) -> &'static str {
     }
 }
 
+/// True when `name` is one of the standard 14 or a Postscribe face name.
 pub fn is_known(name: &str) -> bool {
     !matches!(canonical(name), "postscribe-mono") || name.trim_start_matches('/') == "postscribe-mono"
 }

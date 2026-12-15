@@ -5,37 +5,62 @@ use std::collections::BTreeMap;
 use crate::error::{usage, Result};
 use crate::limits::{DEFAULT_MAX_MEMORY, DEFAULT_MAX_PAGES};
 
+/// Where a parameter may be set.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
+    /// The engine, shared by later jobs.
     Engine,
+    /// This job only.
     Job,
+    /// The selected sink.
     Sink,
+    /// Supplied by the document. A document cannot set the sandbox or MCP.
     Document,
 }
 
+/// The kind stored for a parameter.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    /// `true` or `false`.
     Bool,
+    /// An integer.
     Int,
+    /// A floating-point number.
     Real,
+    /// A token, such as a paper name.
     Name,
+    /// Free text.
     Str,
+    /// Opaque bytes, such as a password.
     Bytes,
+    /// A list of values.
     List,
 }
 
+/// A parameter value.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
+    /// A bool.
     Bool(bool),
+    /// An integer.
     Int(i64),
+    /// A floating-point number.
     Real(f64),
+    /// A token.
     Name(String),
+    /// Free text.
     Str(String),
+    /// Opaque bytes.
     Bytes(Vec<u8>),
+    /// A list of values.
     List(Vec<Value>),
 }
 
 impl Value {
+    /// The kind of this value.
     pub fn kind(&self) -> Kind {
         match self {
             Value::Bool(_) => Kind::Bool,
@@ -48,6 +73,7 @@ impl Value {
         }
     }
 
+    /// Returns the bool, or `E-param-type`.
     pub fn as_bool(&self) -> Result<bool> {
         match self {
             Value::Bool(v) => Ok(*v),
@@ -55,6 +81,7 @@ impl Value {
         }
     }
 
+    /// Returns the integer, or `E-param-type`. A whole real is accepted.
     pub fn as_int(&self) -> Result<i64> {
         match self {
             Value::Int(v) => Ok(*v),
@@ -63,6 +90,7 @@ impl Value {
         }
     }
 
+    /// Returns the real, or `E-param-type`. An integer is accepted.
     pub fn as_real(&self) -> Result<f64> {
         match self {
             Value::Real(v) => Ok(*v),
@@ -71,6 +99,7 @@ impl Value {
         }
     }
 
+    /// Returns name or string text, or `E-param-type`.
     pub fn as_name(&self) -> Result<&str> {
         match self {
             Value::Name(v) | Value::Str(v) => Ok(v),
@@ -78,6 +107,7 @@ impl Value {
         }
     }
 
+    /// Returns bytes, or the bytes of a string, or `E-param-type`.
     pub fn as_bytes(&self) -> Result<&[u8]> {
         match self {
             Value::Bytes(v) => Ok(v),
@@ -87,12 +117,19 @@ impl Value {
     }
 }
 
+/// One parameter this build accepts.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
 pub struct ParamDef {
+    /// Kebab-case name.
     pub name: &'static str,
+    /// Expected kind.
     pub kind: Kind,
+    /// Where the parameter applies.
     pub scope: Scope,
+    /// Feature group that owns the parameter.
     pub group: &'static str,
+    /// Whether this build includes the parameter.
     pub included: bool,
 }
 
@@ -254,9 +291,25 @@ fn builtin(name: &str) -> Option<Value> {
     })
 }
 
-#[derive(Debug, Clone)]
+/// Parameter overrides. A name that was not set still reads as the built-in default.
+#[non_exhaustive]
+#[derive(Clone)]
 pub struct Store {
     values: BTreeMap<String, Value>,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut map = f.debug_map();
+        for (key, value) in &self.values {
+            if key == "password" {
+                map.entry(key, &"<redacted>");
+            } else {
+                map.entry(key, value);
+            }
+        }
+        map.finish()
+    }
 }
 
 impl Default for Store {
@@ -266,12 +319,16 @@ impl Default for Store {
 }
 
 impl Store {
+    /// An empty override map. Reads still see built-in defaults.
     pub fn builtin() -> Self {
         Self {
             values: BTreeMap::new(),
         }
     }
 
+    /// The stored value, or the built-in default.
+    ///
+    /// Returns `E-param-unset` when `name` is not a known parameter.
     pub fn get(&self, name: &str) -> Result<Value> {
         if let Some(v) = self.values.get(name) {
             return Ok(v.clone());
@@ -279,10 +336,12 @@ impl Store {
         builtin(name).ok_or_else(|| usage("E-param-unset", format!("parameter `{name}` is unset")))
     }
 
+    /// Whether this map sets `name`. Built-in defaults do not count.
     pub fn contains(&self, name: &str) -> bool {
         self.values.contains_key(name)
     }
 
+    /// The stored value or the built-in default, when `name` is known.
     pub fn get_optional(&self, name: &str) -> Option<Value> {
         self.values
             .get(name)
@@ -290,18 +349,22 @@ impl Store {
             .or_else(|| builtin(name))
     }
 
+    /// Reads a bool. Returns `E-param-type` or `E-param-unset`.
     pub fn bool(&self, name: &str) -> Result<bool> {
         self.get(name)?.as_bool()
     }
 
+    /// Reads an integer. Returns `E-param-type` or `E-param-unset`.
     pub fn int(&self, name: &str) -> Result<i64> {
         self.get(name)?.as_int()
     }
 
+    /// Reads a real. Returns `E-param-type` or `E-param-unset`.
     pub fn real(&self, name: &str) -> Result<f64> {
         self.get(name)?.as_real()
     }
 
+    /// Reads a name. Returns `E-param-type` or `E-param-unset`.
     pub fn name(&self, name: &str) -> Result<String> {
         match self.get(name)? {
             Value::Name(v) | Value::Str(v) => Ok(v),
@@ -309,7 +372,10 @@ impl Store {
         }
     }
 
-    /// Later values replace earlier ones of the same name.
+    /// Stores `value` when `name` is known and the kind matches.
+    ///
+    /// Later values replace earlier ones of the same name. Returns
+    /// `E-param-unknown` or `E-param-type`.
     pub fn set(&mut self, name: &str, value: Value) -> Result<()> {
         let def = find_def(name)
             .ok_or_else(|| usage("E-param-unknown", format!("unknown parameter `{name}`")))?;
@@ -331,6 +397,9 @@ impl Store {
         Ok(())
     }
 
+    /// Parses `text` for `name` and stores it.
+    ///
+    /// Returns `E-param-unknown` or `E-param-type`.
     pub fn set_text(&mut self, name: &str, text: &str) -> Result<()> {
         let def = find_def(name)
             .ok_or_else(|| usage("E-param-unknown", format!("unknown parameter `{name}`")))?;
@@ -339,12 +408,16 @@ impl Store {
         Ok(())
     }
 
+    /// Copies every override from `other`. Later values replace earlier ones.
     pub fn overlay(&mut self, other: &Store) {
         for (k, v) in &other.values {
             self.values.insert(k.clone(), v.clone());
         }
     }
 
+    /// Resolution as `(x, y)` dots per inch.
+    ///
+    /// Returns `E-param-type` when the value is not one or two numbers.
     pub fn resolution(&self) -> Result<(f64, f64)> {
         match &self.get("resolution")? {
             Value::List(items) if items.len() == 1 => {
@@ -358,7 +431,7 @@ impl Store {
         }
     }
 
-    pub fn secrets(&self) -> Vec<Vec<u8>> {
+    pub(crate) fn secrets(&self) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         if let Some(Value::Bytes(b)) = self.values.get("password") {
             if !b.is_empty() {

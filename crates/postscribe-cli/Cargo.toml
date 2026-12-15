@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
+documentation = "https://docs.rs/postscribe-cli"
 rust-version.workspace = true
 description = "Command-line adapter for the Postscribe engine."
 readme = "../../README.md"

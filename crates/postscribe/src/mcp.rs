@@ -400,25 +400,36 @@ pub fn read_frame(reader: &mut impl Read, deadline: Instant) -> Result<Vec<u8>> 
     Ok(body)
 }
 
+/// A JSON value used by the MCP client. Numbers that do not fit in `i64` are not represented.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Json {
+    /// JSON null.
     Null,
+    /// A JSON bool.
     Bool(bool),
+    /// A JSON number that fits in `i64`.
     Int(i64),
+    /// A JSON string.
     String(String),
+    /// A JSON array.
     Array(Vec<Json>),
+    /// A JSON object. Keys stay in insertion order.
     Object(Vec<(String, Json)>),
 }
 
 impl Json {
+    /// A JSON string.
     pub fn string(text: impl Into<String>) -> Self {
         Json::String(text.into())
     }
 
+    /// A JSON object from `fields`, in that order.
     pub fn object<const N: usize>(fields: [(&str, Json); N]) -> Self {
         Json::Object(fields.into_iter().map(|(key, value)| (key.to_string(), value)).collect())
     }
 
+    /// The value of `key` when this is an object that contains it.
     pub fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Object(fields) => fields.iter().find(|(name, _)| name == key).map(|(_, value)| value),
@@ -426,6 +437,7 @@ impl Json {
         }
     }
 
+    /// Walks `keys` through nested objects.
     pub fn path(&self, keys: &[&str]) -> Option<&Json> {
         let mut current = self;
         for key in keys {
@@ -434,6 +446,7 @@ impl Json {
         Some(current)
     }
 
+    /// The string slice when this value is a string.
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Json::String(text) => Some(text),
@@ -441,6 +454,7 @@ impl Json {
         }
     }
 
+    /// The bool when this value is a bool.
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Json::Bool(value) => Some(*value),
@@ -448,12 +462,16 @@ impl Json {
         }
     }
 
+    /// Encodes this value as JSON text.
     pub fn stringify(&self) -> String {
         let mut out = String::new();
         write_json(&mut out, self);
         out
     }
 
+    /// Parses one JSON value.
+    ///
+    /// The error string is not a stable code. Trailing text after the value is an error.
     pub fn parse(text: &str) -> std::result::Result<Json, String> {
         let mut parser = JsonParser { text, i: 0 };
         let value = parser.parse()?;

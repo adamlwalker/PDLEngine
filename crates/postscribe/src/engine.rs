@@ -21,6 +21,8 @@ use crate::sink::{self, PixelFormat};
 use crate::text;
 use crate::warning::Warning;
 
+/// A flag the host can raise to stop a running job.
+#[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct CancelToken {
     flag: Arc<AtomicBool>,
@@ -33,43 +35,71 @@ impl Default for CancelToken {
 }
 
 impl CancelToken {
+    /// A token that is not cancelled.
     pub fn new() -> Self {
         Self { flag: Arc::new(AtomicBool::new(false)) }
     }
 
+    /// Asks the running job to stop.
     pub fn cancel(&self) {
         self.flag.store(true, Ordering::SeqCst);
     }
 
+    /// Whether [`cancel`](Self::cancel) has been called.
     pub fn is_cancelled(&self) -> bool {
         self.flag.load(Ordering::SeqCst)
     }
 
+    /// Returns the cancellation error when the token has been cancelled.
     pub fn check(&self) -> Result<()> {
         if self.is_cancelled() { Err(cancelled()) } else { Ok(()) }
     }
 }
 
+/// One document the job reads.
+#[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum Input {
-    Bytes { name: String, data: Vec<u8> },
+    /// Bytes already in memory. `name` is used in errors and `{source}` names.
+    Bytes {
+        /// Display name of the input.
+        name: String,
+        /// The document bytes.
+        data: Vec<u8>,
+    },
+    /// A filesystem path. The sandbox must allow reading it.
     Path(PathBuf),
 }
 
+/// Where painted pages are delivered.
+#[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum OutputDest {
+    /// Keep each page in [`JobReport::pages`].
     Memory,
+    /// Write files from a template. `{page}` and `{source}` are replaced.
     Template(String),
 }
 
+/// One job: inputs, a sink, and parameter overrides.
+#[non_exhaustive]
+#[derive(Debug)]
 pub struct JobDesc {
+    /// Documents to paint, in order.
     pub inputs: Vec<Input>,
+    /// Sink name, such as `png` or `pdf`.
     pub sink: String,
+    /// Where the sink writes.
     pub output: OutputDest,
+    /// Parameter overrides applied after the built-in, site, and environment layers.
     pub overlay: Store,
+    /// Allows this job to set `sandbox` to `off`. A document cannot set this.
     pub allow_sandbox_off: bool,
+    /// Extra paths the sandbox may read.
     pub read_extra: Vec<PathBuf>,
+    /// Extra paths the sandbox may write.
     pub write_extra: Vec<PathBuf>,
+    /// Cancellation flag observed between pages.
     pub cancel: CancelToken,
 }
 
@@ -88,26 +118,44 @@ impl Default for JobDesc {
     }
 }
 
+/// One page kept in memory by [`OutputDest::Memory`].
+#[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct MemoryPage {
+    /// Emitted page index, starting at 1.
     pub index: u32,
+    /// Original page number in the input.
     pub source: u32,
+    /// Width in pixels.
     pub width: u32,
+    /// Height in pixels.
     pub height: u32,
+    /// Encoded sink bytes. The field name is historical; the bytes match the sink.
     pub png: Vec<u8>,
+    /// Straight RGBA pixels, top row first.
     pub rgba: Vec<u8>,
 }
 
+/// The result of [`Engine::run`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Default)]
 pub struct JobReport {
+    /// How many pages were emitted.
     pub pages_emitted: u32,
+    /// Warnings collected while painting. Messages are not stable.
     pub warnings: Vec<Warning>,
+    /// Pages kept when the output destination is memory.
     pub pages: Vec<MemoryPage>,
+    /// Files written when the output destination is a template.
     pub files: Vec<PathBuf>,
+    /// Bytes a document printed, or a sink wrote to standard output.
     pub stdout: Vec<u8>,
+    /// Lines the engine wrote for the host.
     pub stderr: Vec<String>,
 }
 
+/// Collects parameters and policy before building an [`Engine`].
+#[non_exhaustive]
 pub struct EngineBuilder {
     params: Store,
     sandbox_off: bool,
@@ -115,14 +163,17 @@ pub struct EngineBuilder {
 }
 
 impl EngineBuilder {
+    /// An engine builder with built-in parameters.
     pub fn new() -> Self {
         Self { params: Store::builtin(), sandbox_off: false, mcp: crate::mcp::Catalog::default() }
     }
 
+    /// Applies a site file. `sandbox = off` is rejected.
     pub fn apply_site(&mut self, text: &str) -> Result<()> {
         param::apply_site(&mut self.params, text)
     }
 
+    /// Applies environment variables such as `POSTSCRIBE_PAPER`.
     pub fn apply_env(&mut self, env: &[(String, String)]) -> Result<()> {
         param::apply_env(&mut self.params, env)?;
         let tag = env
@@ -139,6 +190,7 @@ impl EngineBuilder {
         Ok(())
     }
 
+    /// Sets one parameter. Unknown names are a usage error.
     pub fn set(&mut self, name: &str, text: &str) -> Result<()> {
         self.params.set_text(name, text)
     }
@@ -149,11 +201,13 @@ impl EngineBuilder {
         let _ = self.params.set("sandbox", Value::Name("off".into()));
     }
 
+    /// Loads the MCP server list. A document cannot call this.
     pub fn apply_mcp_config(&mut self, text: &str) -> Result<()> {
         self.mcp = crate::mcp::Catalog::from_config(text)?;
         Ok(())
     }
 
+    /// Builds the engine. The builder is consumed.
     pub fn build(self) -> Engine {
         Engine {
             params: self.params,
@@ -171,6 +225,17 @@ impl Default for EngineBuilder {
     }
 }
 
+impl std::fmt::Debug for EngineBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineBuilder")
+            .field("params", &self.params)
+            .field("sandbox_off", &self.sandbox_off)
+            .finish()
+    }
+}
+
+/// The library engine. One engine has one mutable state.
+#[non_exhaustive]
 pub struct Engine {
     params: Store,
     sandbox_off: bool,
@@ -179,38 +244,69 @@ pub struct Engine {
     mcp: crate::mcp::Catalog,
 }
 
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("params", &self.params)
+            .field("sandbox_off", &self.sandbox_off)
+            .field("poisoned", &self.poisoned)
+            .field("callback", &self.callback)
+            .field("mcp_connections", &self.mcp.connections())
+            .finish()
+    }
+}
+
 impl Engine {
+    /// Starts a builder with built-in parameters.
     pub fn builder() -> EngineBuilder {
         EngineBuilder::new()
     }
 
+    /// How many MCP sessions this engine has opened.
     pub fn mcp_connections(&self) -> u32 {
         self.mcp.connections()
     }
 
+    /// Server names and transports from the loaded MCP config. Tokens are not included.
     pub fn mcp_list_servers(&self) -> Vec<(String, String)> {
         self.mcp.list_servers()
     }
 
+    /// Lists tools on one configured server.
     pub fn mcp_list_tools(&mut self, name: &str) -> Result<Vec<String>> {
         let timeout = Duration::from_secs(self.params.int("mcp-timeout")?.max(1) as u64);
         self.mcp.list_tools(name, timeout)
     }
 
+    /// Calls one tool. The server must be allowed by the MCP config.
     pub fn mcp_call_tool(&mut self, name: &str, tool: &str, arguments: crate::mcp::Json) -> Result<crate::mcp::Json> {
         let timeout = Duration::from_secs(self.params.int("mcp-timeout")?.max(1) as u64);
         let max_bytes = self.params.int("mcp-max-bytes")?.max(0) as u64;
         self.mcp.call_tool(name, tool, arguments, timeout, max_bytes)
     }
 
+    /// Reads one parameter, including built-in defaults.
     pub fn get(&self, name: &str) -> Result<crate::param::Value> {
         self.params.get(name)
     }
 
+    /// The parameter names this build accepts.
     pub fn parameter_definitions(&self) -> &'static [crate::param::ParamDef] {
         crate::param::definitions()
     }
 
+    /// Paints `job` and returns the report.
+    ///
+    /// # Errors
+    ///
+    /// Returns `E-poisoned` when a previous job on this engine returned an
+    /// internal error, `E-reenter` when a callback calls back into the engine,
+    /// `E-cancelled` when the token is already cancelled, `E-sandbox-config`
+    /// when the job turns the sandbox off without permission, and `E-input`
+    /// when the job has no inputs. Document and sink failures keep their own
+    /// classes.
+    ///
+    /// Malformed input returns an error. It does not panic.
     pub fn run(&mut self, job: JobDesc) -> Result<JobReport> {
         if self.poisoned {
             return Err(internal("E-poisoned", "the engine is poisoned"));
@@ -1027,7 +1123,7 @@ fn ink_line(page: u32, source: u32, raster: &crate::graphics::Raster) -> String 
     out
 }
 
-pub fn scrub(message: &str, secrets: &[Vec<u8>]) -> String {
+pub(crate) fn scrub(message: &str, secrets: &[Vec<u8>]) -> String {
     let mut out = message.to_string();
     for secret in secrets {
         if secret.is_empty() {
@@ -1046,6 +1142,29 @@ pub fn scrub(message: &str, secrets: &[Vec<u8>]) -> String {
 mod tests {
     use super::*;
     use crate::error::Class;
+
+    #[test]
+    fn debug_hides_password_and_mcp_token() {
+        let mut job = JobDesc::default();
+        job.overlay
+            .set("password", crate::param::Value::Bytes(b"secret-token".to_vec()))
+            .unwrap();
+        let rendered = format!("{job:?}");
+        assert!(!rendered.contains("secret-token"));
+        assert!(rendered.contains("redacted"));
+
+        let mut builder = Engine::builder();
+        builder
+            .apply_mcp_config(
+                "[server demo]\ntransport = stdio\ncommand = /bin/echo\ntoken = super-secret-token\n",
+            )
+            .unwrap();
+        let rendered = format!("{builder:?}");
+        assert!(!rendered.contains("super-secret-token"));
+        let engine = builder.build();
+        let rendered = format!("{engine:?}");
+        assert!(!rendered.contains("super-secret-token"));
+    }
 
     fn square_job(source: &str) -> JobDesc {
         let mut job = JobDesc::default();

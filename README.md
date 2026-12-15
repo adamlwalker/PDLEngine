@@ -72,7 +72,7 @@ When `--output` is set and `--sink` is omitted, the sink is `png` and `graphics-
 
 `--language` names: `postscript` or `ps`, `eps`, `pdf`, `png`, `jpeg` or `jpg`, `tiff` or `tif`, `pcl5` or `pcl`, `pclxl`, `xps`, `text`.
 
-Sinks this build writes: `png`, `jpeg`, `tiff`, `pnm`, `raw`, `bmp`, `display`, `pdf`, `text`, `bbox`, `ink`. The `pdf` sink writes one file and flattens each page to an image. `text` writes shown Unicode in reading order, or in paint order with `--set text-layout=raw`. `bbox` reports the painted box in points. `ink` reports CMYK coverage and tint. `tiff-fax` and `ps` are recognized names and return `E-sink` in this build.
+Sinks this build writes: `png`, `jpeg`, `tiff`, `pnm`, `raw`, `bmp`, `display`, `pdf`, `text`, `bbox`, `ink`. The `pdf` sink writes one file. It writes paths, text, and images as PDF operators, and flattens a page to an image only when that page has no recorded operations. `text` writes shown Unicode in reading order, or in paint order with `--set text-layout=raw`. `bbox` reports the painted box in points. `ink` reports CMYK coverage and tint. `tiff-fax` and `ps` are recognized names and return `E-sink` in this build.
 
 ### MCP
 
@@ -135,7 +135,7 @@ Working now:
 - The `postscribe` command, including help, version, and exit classes
 - An MCP stdio client: `postscribe mcp list-servers`, `list-tools`, and `call`
 
-PCL XL reads the binary operator stream: sessions, pages, paths, RGB color, text, and uncompressed images. Unknown operators warn in repair mode and stop in strict mode. The stream cannot open a host path. ICC profiles, a full font set, vector writers, and a native window are not in this build yet. PDF image masks and soft masks are not painted. A document cannot open a session. Encrypted PDF returns `E-pdf-encrypt`.
+PCL XL reads the binary operator stream: sessions, pages, paths, RGB color, text, and uncompressed images. Unknown operators warn in repair mode and stop in strict mode. The stream cannot open a host path. ICC profiles, Adobe font outlines, and a native window are not in this build yet. Inline image masks are not painted. A document cannot open a session. Encrypted PDF returns `E-pdf-encrypt`.
 
 ## Version numbers
 
@@ -153,7 +153,7 @@ Apache License 2.0. See `LICENSE` and `NOTICE`.
 
 Postscribe is not on crates.io yet. The package homepage is the repository, <https://github.com/adamlwalker/PDLEngine>. The crates.io token stays in the local Cargo credentials file and is not part of this tree.
 
-From a clean commit, check the package before uploading:
+The embedder API is [`Engine`](https://docs.rs/postscribe), the job types, [`Error`](https://docs.rs/postscribe), [`Warning`](https://docs.rs/postscribe), and the parameter types those methods use. Public types implement `Debug`. Debug output redacts passwords and MCP tokens. `Error` implements `std::error::Error`. The crate forbids unsafe code and denies missing documentation. This build does not implement Serde. Front ends stay private to the crate. From a clean commit, check the package before uploading:
 
 ```sh
 cargo package -p postscribe --list
