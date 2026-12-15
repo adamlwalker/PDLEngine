@@ -6,7 +6,7 @@ use std::io::Read;
 use flate2::read::ZlibDecoder;
 
 use crate::error::{language, password, unsupported, Result};
-use crate::graphics::{Canvas, FillRule};
+use crate::graphics::{Canvas, FillRule, LineCap, LineJoin};
 use crate::matrix::Matrix;
 use crate::warning::Warning;
 
@@ -562,6 +562,16 @@ fn apply_op(
         }
         "f" | "F" => canvas.fill(FillRule::NonZero),
         "f*" => canvas.fill(FillRule::EvenOdd),
+        "B" => canvas.fill_stroke(FillRule::NonZero),
+        "B*" => canvas.fill_stroke(FillRule::EvenOdd),
+        "b" => {
+            canvas.close_path()?;
+            canvas.fill_stroke(FillRule::NonZero)
+        }
+        "b*" => {
+            canvas.close_path()?;
+            canvas.fill_stroke(FillRule::EvenOdd)
+        }
         "S" | "s" => {
             if op == "s" {
                 canvas.close_path()?;
@@ -572,23 +582,62 @@ fn apply_op(
             canvas.new_path();
             Ok(())
         }
+        "W" => canvas.clip(FillRule::NonZero, true),
+        "W*" => canvas.clip(FillRule::EvenOdd, true),
+        "J" => {
+            let cap = match n(stack)? as i64 {
+                0 => LineCap::Butt,
+                1 => LineCap::Round,
+                2 => LineCap::Square,
+                _ => return Err(language("E-pdf-graphics", "line cap was not 0, 1, or 2")),
+            };
+            canvas.set_cap(cap);
+            Ok(())
+        }
+        "j" => {
+            let join = match n(stack)? as i64 {
+                0 => LineJoin::Miter,
+                1 => LineJoin::Round,
+                2 => LineJoin::Bevel,
+                _ => return Err(language("E-pdf-graphics", "line join was not 0, 1, or 2")),
+            };
+            canvas.set_join(join);
+            Ok(())
+        }
+        "M" => {
+            canvas.set_miter_limit(n(stack)?);
+            Ok(())
+        }
         "rg" | "RG" => {
             let b = n(stack)?;
             let g = n(stack)?;
             let r = n(stack)?;
             if op == "rg" {
                 canvas.set_fill_rgb(r, g, b);
-            }
-            canvas.set_stroke_rgb(r, g, b);
-            if op == "rg" {
-                canvas.set_fill_rgb(r, g, b);
+            } else {
+                canvas.set_stroke_rgb(r, g, b);
             }
             Ok(())
         }
         "g" | "G" => {
             let gray = n(stack)?;
-            canvas.set_fill_gray(gray);
-            canvas.set_stroke_rgb(gray, gray, gray);
+            if op == "g" {
+                canvas.set_fill_gray(gray);
+            } else {
+                canvas.set_stroke_gray(gray);
+            }
+            Ok(())
+        }
+        "k" | "K" => {
+            let k = n(stack)?;
+            let y = n(stack)?;
+            let m = n(stack)?;
+            let c = n(stack)?;
+            if op == "k" {
+                canvas.set_fill_cmyk(c, m, y, k);
+            } else {
+                canvas.set_stroke_cmyk(c, m, y, k);
+            }
             Ok(())
         }
         "w" => {
@@ -1727,5 +1776,40 @@ mod tests {
         let host = paint(&page_with_content(&content), true).unwrap();
         assert_eq!(host.raster.unwrap().pixel(4, 4), [255, 0, 0, 255]);
         assert!(host.warnings.iter().any(|w| w.code == "W-pdf-inline"));
+    }
+
+    #[test]
+    fn clip_keeps_paint_inside_and_square_cap_extends_the_stroke() {
+        let clipped = b"0 0 10 10 re W n 1 0 0 rg 0 0 72 72 re f";
+        let host = paint(&page_with_content(clipped), true).unwrap();
+        let raster = host.raster.unwrap();
+        assert_eq!(raster.pixel(2, 70), [255, 0, 0, 255]);
+        assert_eq!(raster.pixel(40, 40), [255, 255, 255, 255]);
+
+        let square = b"4 w 2 J 0 G 10 36 m 30 36 l S";
+        let host = paint(&page_with_content(square), true).unwrap();
+        assert_eq!(host.raster.unwrap().pixel(8, 35), [0, 0, 0, 255]);
+        let butt = b"4 w 0 J 0 G 10 36 m 30 36 l S";
+        let host = paint(&page_with_content(butt), true).unwrap();
+        assert_eq!(host.raster.unwrap().pixel(8, 35), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn fill_and_stroke_use_separate_colors() {
+        let both = b"0 0 1 RG 1 0 0 rg 4 w 10 10 20 20 re B";
+        let host = paint(&page_with_content(both), true).unwrap();
+        let raster = host.raster.unwrap();
+        assert_eq!(raster.pixel(20, 51), [255, 0, 0, 255]);
+        assert_eq!(raster.pixel(8, 51), [0, 0, 255, 255]);
+
+        let cyan = b"1 0 0 0 k 0 0 72 72 re f";
+        let host = paint(&page_with_content(cyan), true).unwrap();
+        assert_eq!(host.raster.unwrap().pixel(4, 4), [0, 255, 255, 255]);
+
+        let err = match paint(&page_with_content(b"9 J"), false) {
+            Err(err) => err,
+            Ok(_) => panic!("bad line cap was accepted"),
+        };
+        assert_eq!(err.code, "E-pdf-graphics");
     }
 }

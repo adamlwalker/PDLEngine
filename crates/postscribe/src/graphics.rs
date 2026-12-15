@@ -365,10 +365,22 @@ impl Canvas {
         self.gs.fill_cs = ColorSpace::DeviceCmyk;
     }
 
+    pub fn set_stroke_gray(&mut self, g: f64) {
+        self.gs.stroke = [g, 0.0, 0.0, 0.0];
+        self.gs.stroke_n = 1;
+        self.gs.stroke_cs = ColorSpace::DeviceGray;
+    }
+
     pub fn set_stroke_rgb(&mut self, r: f64, g: f64, b: f64) {
         self.gs.stroke = [r, g, b, 0.0];
         self.gs.stroke_n = 3;
         self.gs.stroke_cs = ColorSpace::DeviceRgb;
+    }
+
+    pub fn set_stroke_cmyk(&mut self, c: f64, m: f64, y: f64, k: f64) {
+        self.gs.stroke = [c, m, y, k];
+        self.gs.stroke_n = 4;
+        self.gs.stroke_cs = ColorSpace::DeviceCmyk;
     }
 
     pub fn set_alpha(&mut self, alpha: f64) {
@@ -441,6 +453,11 @@ impl Canvas {
 
     pub fn fill(&mut self, rule: FillRule) -> Result<()> {
         self.paint_fill(rule, true)
+    }
+
+    pub fn fill_stroke(&mut self, rule: FillRule) -> Result<()> {
+        self.paint_fill(rule, false)?;
+        self.stroke()
     }
 
     pub fn stroke(&mut self) -> Result<()> {
