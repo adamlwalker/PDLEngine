@@ -62,8 +62,19 @@ pub fn run(bytes: &[u8], host: &mut dyn Host) -> Result<()> {
         let Some(page) = page else { continue };
         let _ = index;
         let mut canvas = canvas_for(&page, host)?;
+        let mut notes = Vec::new();
         for data in contents(&doc, &page)? {
-            paint_content(&data, &mut canvas)?;
+            let mut ctx = PaintCtx {
+                doc: &doc,
+                resources: &page.resources,
+                repair: host.repair(),
+                memory_cap: host.memory_cap(),
+                warnings: &mut notes,
+            };
+            paint_stream(&data, &mut canvas, &mut ctx)?;
+        }
+        for note in notes {
+            host.warn(note);
         }
         host.emit(canvas, *page_i)?;
     }
@@ -75,6 +86,7 @@ struct Page {
     media: [f64; 4],
     contents: Vec<u32>,
     rotate: i32,
+    resources: Vec<(String, Obj)>,
 }
 
 struct Doc {
@@ -227,19 +239,30 @@ fn page_list(doc: &Doc) -> Result<Vec<Page>> {
     };
     let pages = resolve(doc, dict_get(&root, "Pages"))?;
     let mut out = Vec::new();
-    walk_pages(doc, &pages, None, &mut out, 0)?;
+    walk_pages(doc, &pages, None, &[], &mut out, 0)?;
     if out.is_empty() {
         return Err(language("E-pdf-pages", "page tree is empty"));
     }
     Ok(out)
 }
 
-fn walk_pages(doc: &Doc, node: &Obj, inherited: Option<[f64; 4]>, out: &mut Vec<Page>, depth: usize) -> Result<()> {
+fn walk_pages(
+    doc: &Doc,
+    node: &Obj,
+    inherited: Option<[f64; 4]>,
+    inherited_resources: &[(String, Obj)],
+    out: &mut Vec<Page>,
+    depth: usize,
+) -> Result<()> {
     if depth > 64 {
         return Err(language("E-pdf-loop", "page tree is cyclic"));
     }
     let dict = dict_of(node).ok_or_else(|| language("E-pdf-pages", "page node is not a dictionary"))?;
     let media = dict_box(dict, "MediaBox").or(inherited);
+    let resources = match resource_dict(doc, dict)? {
+        Some(dict) => dict,
+        None => inherited_resources.to_vec(),
+    };
     match dict_name(dict, "Type").as_deref() {
         Some("Pages") => {
             let kids = match dict_get(dict, "Kids") {
@@ -248,7 +271,7 @@ fn walk_pages(doc: &Doc, node: &Obj, inherited: Option<[f64; 4]>, out: &mut Vec<
             };
             for kid in kids {
                 let obj = resolve(doc, Some(&kid))?;
-                walk_pages(doc, &obj, media, out, depth + 1)?;
+                walk_pages(doc, &obj, media, &resources, out, depth + 1)?;
             }
         }
         _ => {
@@ -266,10 +289,19 @@ fn walk_pages(doc: &Doc, node: &Obj, inherited: Option<[f64; 4]>, out: &mut Vec<
                 _ => {}
             }
             let rotate = dict_int(dict, "Rotate").unwrap_or(0) as i32;
-            out.push(Page { media, contents, rotate });
+            out.push(Page { media, contents, rotate, resources });
         }
     }
     Ok(())
+}
+
+fn resource_dict(doc: &Doc, dict: &[(String, Obj)]) -> Result<Option<Vec<(String, Obj)>>> {
+    let Some(obj) = dict_get(dict, "Resources") else {
+        return Ok(None);
+    };
+    let resolved = resolve(doc, Some(obj))?;
+    let resources = dict_of(&resolved).ok_or_else(|| language("E-pdf-resources", "Resources is not a dictionary"))?;
+    Ok(Some(resources.to_vec()))
 }
 
 fn contents(doc: &Doc, page: &Page) -> Result<Vec<Vec<u8>>> {
@@ -331,7 +363,29 @@ struct TextPos {
     size: f64,
 }
 
+struct PaintCtx<'a> {
+    doc: &'a Doc,
+    resources: &'a [(String, Obj)],
+    repair: bool,
+    memory_cap: u64,
+    warnings: &'a mut Vec<Warning>,
+}
+
+#[cfg(test)]
 fn paint_content(data: &[u8], canvas: &mut Canvas) -> Result<()> {
+    let doc = Doc { objs: HashMap::new() };
+    let mut warnings = Vec::new();
+    let mut ctx = PaintCtx {
+        doc: &doc,
+        resources: &[],
+        repair: false,
+        memory_cap: crate::limits::DEFAULT_MAX_MEMORY,
+        warnings: &mut warnings,
+    };
+    paint_stream(data, canvas, &mut ctx)
+}
+
+fn paint_stream(data: &[u8], canvas: &mut Canvas, ctx: &mut PaintCtx<'_>) -> Result<()> {
     let tokens = tokenize(data)?;
     let mut stack: Vec<Tok> = Vec::new();
     let mut text = TextPos { x: 0.0, y: 0.0, line_x: 0.0, line_y: 0.0, size: 12.0 };
@@ -340,7 +394,7 @@ fn paint_content(data: &[u8], canvas: &mut Canvas) -> Result<()> {
         match &tokens[i] {
             Tok::Num(_) | Tok::Name(_) | Tok::Str(_) | Tok::Array(_) => stack.push(tokens[i].clone()),
             Tok::Op(op) => {
-                apply_op(op, &mut stack, canvas, &mut text)?;
+                apply_op(op, &mut stack, canvas, &mut text, ctx)?;
             }
         }
         i += 1;
@@ -409,7 +463,13 @@ fn tokenize(data: &[u8]) -> Result<Vec<Tok>> {
     Ok(out)
 }
 
-fn apply_op(op: &str, stack: &mut Vec<Tok>, canvas: &mut Canvas, text: &mut TextPos) -> Result<()> {
+fn apply_op(
+    op: &str,
+    stack: &mut Vec<Tok>,
+    canvas: &mut Canvas,
+    text: &mut TextPos,
+    ctx: &mut PaintCtx<'_>,
+) -> Result<()> {
     let n = |stack: &mut Vec<Tok>| -> Result<f64> {
         match stack.pop() {
             Some(Tok::Num(v)) => Ok(v),
@@ -563,6 +623,13 @@ fn apply_op(op: &str, stack: &mut Vec<Tok>, canvas: &mut Canvas, text: &mut Text
             text.x += shown.chars().count() as f64 * text.size * 0.6;
             Ok(())
         }
+        "Do" => {
+            let name = match stack.pop() {
+                Some(Tok::Name(n)) => n,
+                _ => return Err(language("E-pdf-content", "Do expects a name")),
+            };
+            invoke_xobject(&name, canvas, ctx)
+        }
         other => {
             // Leave unknown operators as a language error only when they look
             // like painting. Compatibility sections are not tracked yet.
@@ -611,6 +678,190 @@ fn dict_int(dict: &[(String, Obj)], key: &str) -> Option<i64> {
         Obj::Real(v) => Some(*v as i64),
         _ => None,
     }
+}
+
+fn dict_bool(dict: &[(String, Obj)], key: &str) -> Option<bool> {
+    match dict_get(dict, key)? {
+        Obj::Bool(v) => Some(*v),
+        _ => None,
+    }
+}
+
+fn invoke_xobject(name: &str, canvas: &mut Canvas, ctx: &mut PaintCtx<'_>) -> Result<()> {
+    let Some(obj) = find_xobject(ctx, name)? else {
+        if ctx.repair {
+            ctx.warnings.push(Warning::new(
+                "W-pdf-missing-resource",
+                format!("XObject {name} is missing"),
+            ));
+            return Ok(());
+        }
+        return Err(language(
+            "E-pdf-missing-resource",
+            format!("XObject {name} is missing"),
+        ));
+    };
+    let Obj::Stream { dict, data } = obj else {
+        return Err(language("E-pdf-xobject", format!("XObject {name} is not a stream")));
+    };
+    match dict_name(&dict, "Subtype").as_deref() {
+        Some("Image") => paint_image_xobject(&dict, &data, canvas, ctx),
+        Some("Form") => {
+            if ctx.repair {
+                ctx.warnings.push(Warning::new(
+                    "W-pdf-form",
+                    "form XObjects are not painted in this build",
+                ));
+                return Ok(());
+            }
+            Err(unsupported("E-pdf-form", "form XObjects are not in this build"))
+        }
+        Some(other) => Err(unsupported(
+            "E-pdf-xobject",
+            format!("XObject subtype {other} is not in this build"),
+        )),
+        None => Err(language("E-pdf-xobject", format!("XObject {name} has no subtype"))),
+    }
+}
+
+fn find_xobject(ctx: &PaintCtx<'_>, name: &str) -> Result<Option<Obj>> {
+    let Some(xobjects) = dict_get(ctx.resources, "XObject") else {
+        return Ok(None);
+    };
+    let xobjects = resolve(ctx.doc, Some(xobjects))?;
+    let Some(dict) = dict_of(&xobjects) else {
+        return Err(language("E-pdf-resources", "XObject resource is not a dictionary"));
+    };
+    let Some(obj) = dict_get(dict, name) else {
+        return Ok(None);
+    };
+    Ok(Some(resolve(ctx.doc, Some(obj))?))
+}
+
+fn paint_image_xobject(
+    dict: &[(String, Obj)],
+    data: &[u8],
+    canvas: &mut Canvas,
+    ctx: &mut PaintCtx<'_>,
+) -> Result<()> {
+    if dict_bool(dict, "ImageMask").unwrap_or(false) {
+        return Err(unsupported("E-pdf-image", "image masks are not in this build"));
+    }
+    let width = dict_int(dict, "Width").unwrap_or(0);
+    let height = dict_int(dict, "Height").unwrap_or(0);
+    if width <= 0 || height <= 0 || width > u32::MAX as i64 || height > u32::MAX as i64 {
+        return Err(language("E-pdf-image", "image width or height is missing"));
+    }
+    let width = width as u32;
+    let height = height as u32;
+    let bpc = dict_int(dict, "BitsPerComponent").unwrap_or(8);
+    if bpc != 8 {
+        return Err(unsupported(
+            "E-pdf-image",
+            format!("{bpc}-bit images are not in this build"),
+        ));
+    }
+    let space = dict_get(dict, "ColorSpace")
+        .ok_or_else(|| language("E-pdf-image", "image color space is missing"))?;
+    let space = resolve(ctx.doc, Some(space))?;
+    let components = match &space {
+        Obj::Name(name) => match name.as_str() {
+            "DeviceGray" => 1u8,
+            "DeviceRGB" => 3,
+            "DeviceCMYK" => 4,
+            other => {
+                return Err(unsupported(
+                    "E-pdf-colorspace",
+                    format!("color space {other} is not in this build"),
+                ))
+            }
+        },
+        _ => {
+            return Err(unsupported(
+                "E-pdf-colorspace",
+                "color space arrays are not in this build",
+            ))
+        }
+    };
+    crate::limits::check_raster_bytes(width, height, components as u32, ctx.memory_cap)?;
+    let expect = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(components as usize);
+    if data.len() < expect {
+        return Err(language("E-pdf-image", "image sample count is short"));
+    }
+    let mut samples = data[..expect].to_vec();
+    if let Some(decode) = decode_array(dict, components as usize) {
+        apply_decode(&mut samples, components as usize, &decode);
+    }
+    let (components, samples) = if components == 4 {
+        (3, cmyk_to_rgb(&samples))
+    } else {
+        (components, samples)
+    };
+    if dict_get(dict, "SMask").is_some() || dict_get(dict, "Mask").is_some() {
+        ctx.warnings.push(Warning::new(
+            "W-pdf-image-mask",
+            "the image mask was not applied",
+        ));
+    }
+    // Sample row 0 is the top of the image. `Do` maps that row to the top of the unit square.
+    let image_to_user = Matrix {
+        a: 1.0 / width as f64,
+        b: 0.0,
+        c: 0.0,
+        d: -1.0 / height as f64,
+        e: 0.0,
+        f: 1.0,
+    };
+    let interpolate = dict_bool(dict, "Interpolate").unwrap_or(false);
+    canvas.fill_image(width, height, components, samples, image_to_user, interpolate)
+}
+
+fn decode_array(dict: &[(String, Obj)], components: usize) -> Option<Vec<f64>> {
+    let Obj::Array(items) = dict_get(dict, "Decode")? else {
+        return None;
+    };
+    if items.len() < components * 2 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(components * 2);
+    for item in items.iter().take(components * 2) {
+        match item {
+            Obj::Int(v) => out.push(*v as f64),
+            Obj::Real(v) => out.push(*v),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn apply_decode(samples: &mut [u8], components: usize, decode: &[f64]) {
+    for (i, sample) in samples.iter_mut().enumerate() {
+        let channel = i % components;
+        let dmin = decode[channel * 2];
+        let dmax = decode[channel * 2 + 1];
+        let t = *sample as f64 / 255.0;
+        let value = (dmin + t * (dmax - dmin)).clamp(0.0, 1.0);
+        *sample = (value * 255.0).round() as u8;
+    }
+}
+
+fn cmyk_to_rgb(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() / 4 * 3);
+    for px in data.chunks_exact(4) {
+        let c = px[0] as f64 / 255.0;
+        let m = px[1] as f64 / 255.0;
+        let y = px[2] as f64 / 255.0;
+        let k = px[3] as f64 / 255.0;
+        let r = (1.0 - c) * (1.0 - k);
+        let g = (1.0 - m) * (1.0 - k);
+        let b = (1.0 - y) * (1.0 - k);
+        out.push((r * 255.0).round() as u8);
+        out.push((g * 255.0).round() as u8);
+        out.push((b * 255.0).round() as u8);
+    }
+    out
 }
 
 fn dict_box(dict: &[(String, Obj)], key: &str) -> Option<[f64; 4]> {
@@ -835,7 +1086,7 @@ mod tests {
 
     #[test]
     fn covers_pdf_text() {
-        crate::covers!("FG06-REQ-004");
+        crate::covers!("FG06-REQ-004", "FG06-REQ-005", "FG06-REQ-006");
     }
 
     #[test]
@@ -855,5 +1106,210 @@ mod tests {
         let raster = canvas.rasterize(0).unwrap();
         assert!(raster.rgba.chunks(4).any(|px| px[0] < 250 || px[1] < 250 || px[2] < 250));
         assert_eq!(raster.pixel(0, 0), [255, 255, 255, 255]);
+    }
+
+    struct Capture {
+        repair: bool,
+        raster: Option<crate::graphics::Raster>,
+        warnings: Vec<Warning>,
+    }
+
+    impl Host for Capture {
+        fn resolution(&self) -> (f64, f64) {
+            (72.0, 72.0)
+        }
+        fn job_media(&self) -> Option<(f64, f64)> {
+            None
+        }
+        fn fixed_media(&self) -> bool {
+            false
+        }
+        fn fit_page(&self) -> (bool, bool) {
+            (false, false)
+        }
+        fn transparent(&self) -> bool {
+            false
+        }
+        fn repair(&self) -> bool {
+            self.repair
+        }
+        fn memory_cap(&self) -> u64 {
+            crate::limits::DEFAULT_MAX_MEMORY
+        }
+        fn selected(&self, count: u32) -> Result<Vec<u32>> {
+            Ok((1..=count).collect())
+        }
+        fn emit(&mut self, canvas: Canvas, _source: u32) -> Result<()> {
+            self.raster = Some(canvas.rasterize(0)?);
+            Ok(())
+        }
+        fn warn(&mut self, warning: Warning) {
+            self.warnings.push(warning);
+        }
+        fn password(&self) -> Option<&[u8]> {
+            None
+        }
+    }
+
+    fn assemble(objects: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for obj in objects {
+            offsets.push(body.len());
+            body.extend_from_slice(obj);
+        }
+        let xref = body.len();
+        let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        for off in &offsets {
+            table.push_str(&format!("{off:010} 00000 n \n"));
+        }
+        body.extend(table.as_bytes());
+        let trailer = format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        );
+        body.extend(trailer.as_bytes());
+        body
+    }
+
+    fn stream_obj(id: u32, dict_body: &str, data: &[u8]) -> Vec<u8> {
+        let mut obj = format!("{id} 0 obj\n<< {dict_body} /Length {} >>\nstream\n", data.len()).into_bytes();
+        obj.extend_from_slice(data);
+        obj.extend_from_slice(b"\nendstream\nendobj\n");
+        obj
+    }
+
+    fn paint(bytes: &[u8], repair: bool) -> Result<Capture> {
+        let mut host = Capture { repair, raster: None, warnings: Vec::new() };
+        run(bytes, &mut host)?;
+        Ok(host)
+    }
+
+    fn rgb_image_pdf(samples: &[u8], width: u32, height: u32, extra: &str) -> Vec<u8> {
+        let content = b"q 72 0 0 72 0 0 cm /Im Do Q";
+        let image = stream_obj(
+            5,
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 {extra}"
+            ),
+            samples,
+        );
+        assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", content),
+            image,
+        ])
+    }
+
+    #[test]
+    fn image_xobject_puts_the_first_row_at_the_top() {
+        let samples = [255, 0, 0, 0, 0, 255];
+        let host = paint(&rgb_image_pdf(&samples, 1, 2, ""), true).unwrap();
+        let raster = host.raster.unwrap();
+        assert_eq!(raster.pixel(36, 0), [255, 0, 0, 255]);
+        assert_eq!(raster.pixel(36, 71), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn flate_image_and_inherited_resources_paint() {
+        use std::io::Write;
+        let samples = [255, 0, 0, 0, 0, 255];
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&samples).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let content = b"q 72 0 0 72 0 0 cm /Im Do Q";
+        let image = stream_obj(
+            5,
+            "/Type /XObject /Subtype /Image /Width 1 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
+            &compressed,
+        );
+        let bytes = assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /XObject << /Im 5 0 R >> >> >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", content),
+            image,
+        ]);
+        let host = paint(&bytes, true).unwrap();
+        let raster = host.raster.unwrap();
+        assert_eq!(raster.pixel(36, 0), [255, 0, 0, 255]);
+        assert_eq!(raster.pixel(36, 71), [0, 0, 255, 255]);
+        assert!(host.warnings.is_empty(), "{:?}", host.warnings);
+    }
+
+    #[test]
+    fn decode_array_inverts_gray_and_cmyk_becomes_rgb() {
+        let content = b"q 72 0 0 72 0 0 cm /Im Do Q";
+        let gray = stream_obj(
+            5,
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Decode [1 0]",
+            &[0],
+        );
+        let bytes = assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", content),
+            gray,
+        ]);
+        let host = paint(&bytes, true).unwrap();
+        assert_eq!(host.raster.unwrap().pixel(10, 10), [255, 255, 255, 255]);
+
+        let cmyk = stream_obj(
+            5,
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceCMYK /BitsPerComponent 8",
+            &[0, 255, 0, 0],
+        );
+        let bytes = assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", content),
+            cmyk,
+        ]);
+        let host = paint(&bytes, true).unwrap();
+        assert_eq!(host.raster.unwrap().pixel(10, 10), [255, 0, 255, 255]);
+    }
+
+    #[test]
+    fn missing_xobject_warns_in_repair_and_errors_when_strict() {
+        let content = b"/Missing Do";
+        let bytes = assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << >> >> /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", content),
+        ]);
+        let host = paint(&bytes, true).unwrap();
+        assert!(host.warnings.iter().any(|w| w.code == "W-pdf-missing-resource"));
+        let err = match paint(&bytes, false) {
+            Err(err) => err,
+            Ok(_) => panic!("missing XObject was painted"),
+        };
+        assert_eq!(err.code, "E-pdf-missing-resource");
+    }
+
+    #[test]
+    fn image_mask_is_unsupported() {
+        let content = b"/Im Do";
+        let image = stream_obj(
+            5,
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /BitsPerComponent 1",
+            &[0],
+        );
+        let bytes = assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", content),
+            image,
+        ]);
+        let err = match paint(&bytes, true) {
+            Err(err) => err,
+            Ok(_) => panic!("image mask was painted"),
+        };
+        assert_eq!(err.code, "E-pdf-image");
     }
 }

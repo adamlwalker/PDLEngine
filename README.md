@@ -25,7 +25,7 @@ Working now:
 - Path fills, strokes, clips, and images at pixel centers, including banded opaque pages
 - PNG, PNM, raw, and BMP output
 - A PostScript subset: paths, color, text, control, and sandboxed file operators
-- A PDF subset: classic xref, Flate streams, path painting, and positioned text (`Tf`, `Td`, `Tm`, `Tj`, `TJ`)
+- A PDF subset: classic xref, Flate streams, path painting, positioned text (`Tf`, `Td`, `Tm`, `Tj`, `TJ`), and 8-bit DeviceGray, DeviceRGB, and DeviceCMYK image XObjects. Image masks and form XObjects are not painted yet.
 - Plain text, PNG, JPEG, and TIFF input
 - PNG, JPEG, TIFF, PNM, raw, BMP, and PDF output. The PDF sink writes one file and flattens each page to an image.
 - A text sink that writes shown Unicode in reading order, or in paint order with `text-layout=raw`
@@ -35,7 +35,7 @@ Working now:
 - The `parchment` command, including help, version, and exit classes
 - An MCP stdio client: `parchment mcp list-servers`, `list-tools`, and `call`
 
-PCL XL reads the binary operator stream: sessions, pages, paths, RGB color, text, and uncompressed images. Unknown operators warn in repair mode and stop in strict mode. The stream cannot open a host path. ICC profiles, a full font set, vector writers, and a native window are not in this build yet. Streamable HTTP MCP is refused with `E-mcp-http`. A document cannot open a session. Encrypted PDF returns `E-pdf-encrypt`.
+PCL XL reads the binary operator stream: sessions, pages, paths, RGB color, text, and uncompressed images. Unknown operators warn in repair mode and stop in strict mode. The stream cannot open a host path. ICC profiles, a full font set, vector writers, and a native window are not in this build yet. PDF image masks, soft masks, and form XObjects are not painted. Streamable HTTP MCP is refused with `E-mcp-http`. A document cannot open a session. Encrypted PDF returns `E-pdf-encrypt`.
 
 The command-line PNG sink defaults `graphics-antialias` to 4. Pass `--set graphics-antialias=1` when a test needs exact pixels. The library default is 1.
 
