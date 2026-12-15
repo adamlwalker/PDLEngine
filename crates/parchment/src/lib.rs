@@ -26,6 +26,7 @@ pub mod matrix;
 pub mod mcp;
 pub mod output_name;
 pub mod param;
+pub mod pclxl;
 pub mod pdf;
 pub mod pdf_out;
 pub mod ps;

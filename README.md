@@ -33,7 +33,7 @@ Working now:
 - The `parchment` command, including help, version, and exit classes
 - An MCP stdio client: `parchment mcp list-servers`, `list-tools`, and `call`
 
-PCL XL is recognized and refused with `unsupported` until its interpreter lands. ICC profiles, a full font set, vector writers, and a native window are not in this build yet. Streamable HTTP MCP is refused with `E-mcp-http`. A document cannot open a session. Encrypted PDF returns `E-pdf-encrypt`.
+PCL XL reads the binary operator stream: sessions, pages, paths, RGB color, text, and uncompressed images. Unknown operators warn in repair mode and stop in strict mode. The stream cannot open a host path. ICC profiles, a full font set, vector writers, and a native window are not in this build yet. Streamable HTTP MCP is refused with `E-mcp-http`. A document cannot open a session. Encrypted PDF returns `E-pdf-encrypt`.
 
 The command-line PNG sink defaults `graphics-antialias` to 4. Pass `--set graphics-antialias=1` when a test needs exact pixels. The library default is 1.
 

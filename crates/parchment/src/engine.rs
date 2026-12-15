@@ -7,12 +7,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::detect::{self, Language};
-use crate::error::{cancelled, internal, limit, unsupported, usage, Result};
+use crate::error::{cancelled, internal, limit, usage, Result};
 use crate::geometry::{self, PageList};
 use crate::graphics::Canvas;
 use crate::matrix::Matrix;
 use crate::output_name::{self, ExpandedName};
 use crate::param::{self, Store, Value};
+use crate::pclxl;
 use crate::pdf;
 use crate::ps;
 use crate::sandbox::{self, Grant, Policy, TempSpace};
@@ -330,7 +331,7 @@ fn dispatch(name: &str, bytes: &[u8], lang: Language, host: &mut JobHost<'_>) ->
         Language::Pcl5 => run_pcl(bytes, host),
         Language::Jpeg => run_jpeg(bytes, host),
         Language::Tiff => run_tiff(bytes, host),
-        Language::PclXl => Err(unsupported("E-pclxl", "PCL XL is not interpreted in this build")),
+        Language::PclXl => run_pclxl(bytes, host),
         Language::Xps => run_xps(bytes, host),
     }
 }
@@ -437,6 +438,11 @@ fn run_xps(bytes: &[u8], host: &mut JobHost<'_>) -> Result<()> {
         host.emit_raster(canvas.rasterize(0)?, source)?;
     }
     Ok(())
+}
+
+fn run_pclxl(bytes: &[u8], host: &mut JobHost<'_>) -> Result<()> {
+    host.page_list.validate_streaming()?;
+    pclxl::run(bytes, host)
 }
 
 fn run_png(bytes: &[u8], host: &mut JobHost<'_>) -> Result<()> {
@@ -747,6 +753,27 @@ impl JobHost<'_> {
             }
         }
         Ok(())
+    }
+}
+
+impl pclxl::Host for JobHost<'_> {
+    fn emit(&mut self, canvas: &Canvas, source_page: u32) -> Result<()> {
+        self.emit_raster(canvas.rasterize(0)?, source_page)
+    }
+    fn should_paint(&self, source_page: u32) -> bool {
+        self.page_list.selects_streaming(source_page)
+    }
+    fn warn(&mut self, warning: Warning) {
+        JobHost::warn(self, warning);
+    }
+    fn strict(&self) -> bool {
+        self.params.bool("strict").unwrap_or(false)
+    }
+    fn resolution(&self) -> (f64, f64) {
+        JobHost::resolution(self).unwrap_or((72.0, 72.0))
+    }
+    fn transparent(&self) -> bool {
+        JobHost::transparent(self).unwrap_or(false)
     }
 }
 
