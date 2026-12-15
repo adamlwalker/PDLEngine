@@ -270,6 +270,7 @@ impl Engine {
             tiff_pages: Vec::new(),
             pdf_pages: Vec::new(),
             text_pages: Vec::new(),
+            measure_pages: Vec::new(),
         };
 
         if loaded.is_empty() {
@@ -298,6 +299,7 @@ impl Engine {
         host.flush_tiff()?;
         host.flush_pdf()?;
         host.flush_text()?;
+        host.flush_measure()?;
         report.pages_emitted = host.next_emit;
         Ok(report)
     }
@@ -554,6 +556,7 @@ struct JobHost<'a> {
     tiff_pages: Vec<crate::graphics::Raster>,
     pdf_pages: Vec<crate::graphics::Raster>,
     text_pages: Vec<String>,
+    measure_pages: Vec<String>,
 }
 
 impl JobHost<'_> {
@@ -601,6 +604,19 @@ impl JobHost<'_> {
         self.cancel.check()?;
         if self.next_emit >= self.params.int("max-pages")? as u32 {
             return Err(limit("E-max-pages", "max-pages was hit"));
+        }
+        if self.sink == "bbox" || self.sink == "ink" {
+            let (dpi_x, dpi_y) = self.resolution()?;
+            for _ in 0..self.copies {
+                self.next_emit += 1;
+                let line = if self.sink == "bbox" {
+                    bbox_line(self.next_emit, source, &raster, dpi_x, dpi_y)
+                } else {
+                    ink_line(self.next_emit, source, &raster)
+                };
+                self.measure_pages.push(line);
+            }
+            return Ok(());
         }
         if self.sink == "text" {
             let raw = self.params.name("text-layout")? == "raw";
@@ -676,6 +692,14 @@ impl JobHost<'_> {
             }
         }
         Ok(())
+    }
+
+    fn flush_measure(&mut self) -> Result<()> {
+        if self.measure_pages.is_empty() {
+            return Ok(());
+        }
+        let bytes = self.measure_pages.join("").into_bytes();
+        self.write_document(bytes, 0, 0, Vec::new(), "W-measure-page-field")
     }
 
     fn flush_text(&mut self) -> Result<()> {
@@ -916,6 +940,74 @@ impl text::Host for JobHost<'_> {
     }
 }
 
+fn bbox_line(page: u32, source: u32, raster: &crate::graphics::Raster, dpi_x: f64, dpi_y: f64) -> String {
+    let scale_x = 72.0 / dpi_x;
+    let scale_y = 72.0 / dpi_y;
+    let mut min_x = raster.width;
+    let mut min_y = raster.height;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut any = false;
+    for y_top in 0..raster.height {
+        for x in 0..raster.width {
+            let px = raster.pixel(x, y_top);
+            if px[3] == 0 || px == [255, 255, 255, 255] {
+                continue;
+            }
+            any = true;
+            let y_bottom = raster.height - 1 - y_top;
+            min_x = min_x.min(x);
+            max_x = max_x.max(x + 1);
+            min_y = min_y.min(y_bottom);
+            max_y = max_y.max(y_bottom + 1);
+        }
+    }
+    if !any {
+        return format!("{page} {source} 0 0 0 0 empty=true\n");
+    }
+    format!(
+        "{page} {source} {:.3} {:.3} {:.3} {:.3}\n",
+        min_x as f64 * scale_x,
+        min_y as f64 * scale_y,
+        max_x as f64 * scale_x,
+        max_y as f64 * scale_y
+    )
+}
+
+fn ink_line(page: u32, source: u32, raster: &crate::graphics::Raster) -> String {
+    let pixels = (raster.width as f64) * (raster.height as f64);
+    let mut sum = [0.0; 4];
+    let mut cover = [0.0; 4];
+    for y in 0..raster.height {
+        for x in 0..raster.width {
+            let px = raster.pixel(x, y);
+            let r = px[0] as f64 / 255.0;
+            let g = px[1] as f64 / 255.0;
+            let b = px[2] as f64 / 255.0;
+            let mut c = 1.0 - r;
+            let mut m = 1.0 - g;
+            let mut yv = 1.0 - b;
+            let k = c.min(m).min(yv);
+            c -= k;
+            m -= k;
+            yv -= k;
+            for (index, channel) in [c, m, yv, k].into_iter().enumerate() {
+                sum[index] += channel;
+                if channel > 0.01 {
+                    cover[index] += 1.0;
+                }
+            }
+        }
+    }
+    let mut out = format!("page {page} {source}\n");
+    for (index, name) in ["C", "M", "Y", "K"].into_iter().enumerate() {
+        let coverage = if pixels == 0.0 { 0.0 } else { cover[index] / pixels };
+        let tint = if cover[index] == 0.0 { 0.0 } else { sum[index] / cover[index] };
+        out.push_str(&format!("{name} {coverage:.4} {tint:.4}\n"));
+    }
+    out
+}
+
 pub fn scrub(message: &str, secrets: &[Vec<u8>]) -> String {
     let mut out = message.to_string();
     for secret in secrets {
@@ -1042,6 +1134,39 @@ mod tests {
     }
 
     #[test]
+    fn bbox_and_ink_measure_a_cyan_square() {
+        crate::covers!("FG28-REQ-001", "FG28-REQ-002");
+        let program = "%!PS\n0 1 1 setrgbcolor 0 0 72 72 rectfill showpage\n";
+        let mut engine = Engine::builder().build();
+        let mut job = JobDesc::default();
+        job.inputs.push(Input::Bytes { name: "box.ps".into(), data: program.as_bytes().to_vec() });
+        job.overlay.set_text("resolution", "72").unwrap();
+        job.sink = "bbox".into();
+        let report = engine.run(job).unwrap();
+        let text = String::from_utf8(report.pages[0].png.clone()).unwrap();
+        assert!(text.starts_with("1 1 0.000 0.000 72.000 72.000"), "{text}");
+        let mut ink_job = JobDesc::default();
+        ink_job.inputs.push(Input::Bytes { name: "box.ps".into(), data: program.as_bytes().to_vec() });
+        ink_job.overlay.set_text("resolution", "72").unwrap();
+        ink_job.sink = "ink".into();
+        let ink = engine.run(ink_job).unwrap();
+        let body = String::from_utf8(ink.pages[0].png.clone()).unwrap();
+        let cyan = body.lines().find(|line| line.starts_with("C ")).unwrap();
+        let coverage: f64 = cyan.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let tint: f64 = cyan.split_whitespace().nth(2).unwrap().parse().unwrap();
+        let expected = (72.0 * 72.0) / (612.0 * 792.0);
+        assert!((coverage - expected).abs() < 0.01, "{coverage} vs {expected}");
+        assert!((tint - 1.0).abs() < 0.01, "{tint}");
+        let empty = "%!PS\nshowpage\n";
+        let mut empty_job = JobDesc::default();
+        empty_job.inputs.push(Input::Bytes { name: "empty.ps".into(), data: empty.as_bytes().to_vec() });
+        empty_job.overlay.set_text("resolution", "72").unwrap();
+        empty_job.sink = "bbox".into();
+        let empty_report = engine.run(empty_job).unwrap();
+        let empty_text = String::from_utf8(empty_report.pages[0].png.clone()).unwrap();
+        assert!(empty_text.contains("empty=true"), "{empty_text}");
+    }
+
     fn text_sink_reads_top_to_bottom() {
         crate::covers!("FG16-REQ-013", "FG14-REQ-010");
         let mut engine = Engine::builder().build();

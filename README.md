@@ -29,6 +29,7 @@ Working now:
 - Plain text, PNG, JPEG, and TIFF input
 - PNG, JPEG, TIFF, PNM, raw, BMP, and PDF output. The PDF sink writes one file and flattens each page to an image.
 - A text sink that writes shown Unicode in reading order, or in paint order with `text-layout=raw`
+- `bbox` and `ink` measurement sinks. `bbox` reports the painted box in points. `ink` reports CMYK coverage and tint.
 - PCL 5 text, plus detection for PJL `ENTER LANGUAGE`
 - XPS fixed-page paths. DIP coordinates are converted to y-up points
 - The `parchment` command, including help, version, and exit classes

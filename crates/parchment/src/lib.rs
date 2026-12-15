@@ -53,7 +53,7 @@ pub const FEATURE_GROUPS: &[&str] = &[
 
 /// Sinks this build can select. `display` is the default when no output path is set.
 pub const SINKS: &[&str] = &[
-    "png", "jpeg", "tiff", "tiff-fax", "bmp", "pnm", "raw", "display", "pdf", "ps", "text",
+    "png", "jpeg", "tiff", "tiff-fax", "bmp", "pnm", "raw", "display", "pdf", "ps", "text", "bbox", "ink",
 ];
 
 pub const DEFAULT_SINK_WITH_OUTPUT: &str = "png";
