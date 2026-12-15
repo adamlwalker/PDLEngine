@@ -5,6 +5,21 @@
 
 #![forbid(unsafe_code)]
 
+#[macro_export]
+macro_rules! covers {
+    ($($id:literal),+ $(,)?) => {{
+        let _ids: &[&str] = &[$($id),+];
+        let _ = _ids;
+    }};
+}
+
+pub mod error;
+pub mod geometry;
+pub mod limits;
+pub mod output_name;
+pub mod param;
+pub mod warning;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SPEC_REVISION: &str = "parchment-srs-1";
 
