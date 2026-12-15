@@ -22,6 +22,7 @@ pub mod matrix;
 pub mod output_name;
 pub mod param;
 pub mod sandbox;
+pub mod sink;
 pub mod warning;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
