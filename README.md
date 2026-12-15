@@ -128,7 +128,7 @@ Working now:
 - A PostScript subset: paths, color, text, control, and sandboxed file operators
 - A PDF subset: classic xref tables, xref streams, object streams, indirect stream lengths, Flate (including PNG and TIFF predictors), ASCIIHex, ASCII85, and run-length streams, path painting, line cap, join, miter, dash, clip, separate fill and stroke color (`g`/`G`, `rg`/`RG`, `k`/`K`), positioned text (`Tf`, `Td`, `Tm`, `Tj`, `TJ`, `Tc`, `Tw`, `TL`, `T*`, WinAnsi, and ToUnicode). The standard 14 names use Postscribe outlines with the standard widths, 8-bit DeviceGray, DeviceRGB, and DeviceCMYK image XObjects, DCTDecode JPEG images, inline images, and form XObjects. Image masks paint the current color, and a color-key mask knocks out a sample range. A CMYK JPEG image is painted from the decoder's RGB conversion. Inline images accept Flate, ASCII hex, ASCII85, run-length, and DCT filters.
 - Plain text, PNG, JPEG, and TIFF input
-- PNG, JPEG, TIFF, PNM, raw, BMP, and PDF output
+- PNG, JPEG, TIFF, PNM, raw, BMP, and PDF output. The PDF sink writes paths, text, and images as vectors, and flattens a page to an image only when it has no recorded operations
 - A text sink, plus `bbox` and `ink` measurement sinks
 - PCL 5 text, plus detection for PJL `ENTER LANGUAGE`
 - XPS fixed-page paths. DIP coordinates are converted to y-up points

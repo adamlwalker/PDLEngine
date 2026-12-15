@@ -143,6 +143,7 @@ struct Paint {
     color: Rgba,
     blend: BlendMode,
     alpha: f64,
+    glyphs: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +210,7 @@ pub struct Canvas {
     pub marked: bool,
     used_transparency: bool,
     text_runs: Vec<TextRun>,
+    glyph_paint: bool,
 }
 
 /// Order text events for the text sink.
@@ -254,6 +256,48 @@ pub struct TextRun {
     pub x: f64,
     pub y: f64,
     pub size: f64,
+}
+
+#[derive(Debug, Clone)]
+pub enum PathSeg {
+    Move(f64, f64),
+    Line(f64, f64),
+    Curve(f64, f64, f64, f64, f64, f64),
+    Close,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordedFill {
+    pub red: u8,
+    pub green: u8,
+    pub blue: u8,
+    pub segments: Vec<PathSeg>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordedImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PageRecording {
+    pub width_pt: f64,
+    pub height_pt: f64,
+    pub fills: Vec<RecordedFill>,
+    pub images: Vec<RecordedImage>,
+    pub text: Vec<TextRun>,
+}
+
+impl PageRecording {
+    pub fn is_empty(&self) -> bool {
+        self.fills.is_empty() && self.images.is_empty() && self.text.is_empty()
+    }
 }
 
 impl Canvas {
@@ -306,6 +350,7 @@ impl Canvas {
             marked: false,
             used_transparency: false,
             text_runs: Vec::new(),
+            glyph_paint: false,
         })
     }
 
@@ -548,6 +593,7 @@ impl Canvas {
             color,
             blend: self.gs.blend,
             alpha: self.gs.alpha,
+            glyphs: false,
         }));
         self.marked = true;
         self.gs.path.clear();
@@ -607,6 +653,38 @@ impl Canvas {
         &self.text_runs
     }
 
+    pub fn recording(&self) -> PageRecording {
+        let width_pt = self.width as f64 * 72.0 / self.dpi_x.max(1.0);
+        let height_pt = self.height as f64 * 72.0 / self.dpi_y.max(1.0);
+        let mut fills = Vec::new();
+        let mut images = Vec::new();
+        for op in &self.ops {
+            match op {
+                Op::Paint(paint) if !paint.glyphs => {
+                    fills.push(RecordedFill {
+                        red: paint.color.r,
+                        green: paint.color.g,
+                        blue: paint.color.b,
+                        segments: path_segments(&paint.path),
+                    });
+                }
+                Op::Image(image) => {
+                    if let Some(recorded) = recorded_image(image) {
+                        images.push(recorded);
+                    }
+                }
+                _ => {}
+            }
+        }
+        PageRecording {
+            width_pt,
+            height_pt,
+            fills,
+            images,
+            text: self.text_runs.clone(),
+        }
+    }
+
     pub fn show_text(&mut self, text: &str) -> Result<()> {
         let start = self.current_point().unwrap_or(Point { x: 0.0, y: 0.0 });
         let size = self.gs.font_size;
@@ -635,7 +713,10 @@ impl Canvas {
             }
             pen += advance;
         }
-        self.fill(FillRule::NonZero)?;
+        self.glyph_paint = true;
+        let filled = self.fill(FillRule::NonZero);
+        self.glyph_paint = false;
+        filled?;
         self.move_to(pen, start.y)?;
         Ok(())
     }
@@ -677,6 +758,7 @@ impl Canvas {
                 color,
                 blend: self.gs.blend,
                 alpha: self.gs.alpha,
+                glyphs: self.glyph_paint,
             }));
             self.marked = true;
         }
@@ -866,6 +948,57 @@ fn fetch(image: &ImagePaint, x: u32, y: u32) -> [u8; 4] {
         4 => [s[0], s[1], s[2], s[3]],
         _ => [0, 0, 0, 255],
     }
+}
+
+fn path_segments(path: &Path) -> Vec<PathSeg> {
+    path.items
+        .iter()
+        .map(|item| match *item {
+            Item::Move(p) => PathSeg::Move(p.x, p.y),
+            Item::Line(p) => PathSeg::Line(p.x, p.y),
+            Item::Cubic(a, b, c) => PathSeg::Curve(a.x, a.y, b.x, b.y, c.x, c.y),
+            Item::Close => PathSeg::Close,
+        })
+        .collect()
+}
+
+fn recorded_image(image: &ImagePaint) -> Option<RecordedImage> {
+    let corners = [
+        (0.0, 0.0),
+        (image.width as f64, 0.0),
+        (0.0, image.height as f64),
+        (image.width as f64, image.height as f64),
+    ];
+    let mut min_x = f64::MAX;
+    let mut min_y = f64::MAX;
+    let mut max_x = f64::MIN;
+    let mut max_y = f64::MIN;
+    for (x, y) in corners {
+        let (ux, uy) = image.image_to_user.transform(x, y);
+        min_x = min_x.min(ux);
+        min_y = min_y.min(uy);
+        max_x = max_x.max(ux);
+        max_y = max_y.max(uy);
+    }
+    let rgb = match image.components {
+        1 => image.data.iter().flat_map(|sample| [*sample, *sample, *sample]).collect(),
+        3 => image.data.clone(),
+        4 => image
+            .data
+            .chunks_exact(4)
+            .flat_map(|px| [px[0], px[1], px[2]])
+            .collect(),
+        _ => return None,
+    };
+    Some(RecordedImage {
+        width: image.width,
+        height: image.height,
+        rgb,
+        x: min_x,
+        y: min_y,
+        w: (max_x - min_x).abs().max(1.0),
+        h: (max_y - min_y).abs().max(1.0),
+    })
 }
 
 fn transform_path(src: &Path, m: Matrix, dst: &mut Path) -> Result<()> {

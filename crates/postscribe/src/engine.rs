@@ -269,6 +269,7 @@ impl Engine {
             secrets: &secrets,
             tiff_pages: Vec::new(),
             pdf_pages: Vec::new(),
+            pdf_vectors: Vec::new(),
             text_pages: Vec::new(),
             measure_pages: Vec::new(),
         };
@@ -555,6 +556,7 @@ struct JobHost<'a> {
     secrets: &'a [Vec<u8>],
     tiff_pages: Vec<crate::graphics::Raster>,
     pdf_pages: Vec<crate::graphics::Raster>,
+    pdf_vectors: Vec<Option<crate::graphics::PageRecording>>,
     text_pages: Vec<String>,
     measure_pages: Vec<String>,
 }
@@ -592,7 +594,7 @@ impl JobHost<'_> {
     }
 
     fn emit_raster(&mut self, raster: crate::graphics::Raster, source: u32) -> Result<()> {
-        self.emit_painted(raster, &[], source)
+        self.emit_painted(raster, &[], source, None)
     }
 
     fn emit_painted(
@@ -600,6 +602,7 @@ impl JobHost<'_> {
         raster: crate::graphics::Raster,
         runs: &[crate::graphics::TextRun],
         source: u32,
+        vectors: Option<crate::graphics::PageRecording>,
     ) -> Result<()> {
         self.cancel.check()?;
         if self.next_emit >= self.params.int("max-pages")? as u32 {
@@ -634,6 +637,7 @@ impl JobHost<'_> {
             for _ in 0..self.copies {
                 self.next_emit += 1;
                 self.pdf_pages.push(raster.clone());
+                self.pdf_vectors.push(vectors.clone());
             }
             return Ok(());
         }
@@ -724,11 +728,22 @@ impl JobHost<'_> {
             return Ok(());
         }
         let (dpi_x, dpi_y) = self.resolution()?;
-        let bytes = crate::pdf_out::encode(&self.pdf_pages, dpi_x, dpi_y)?;
-        self.warn(crate::warning::Warning::new(
-            "W-vector-fallback",
-            "other: the pdf sink flattened the page to an image",
-        ));
+        let mixed: Vec<crate::pdf_out::PdfPaint> = self
+            .pdf_pages
+            .iter()
+            .zip(self.pdf_vectors.iter())
+            .map(|(raster, vectors)| crate::pdf_out::PdfPaint {
+                raster,
+                vectors: vectors.as_ref(),
+            })
+            .collect();
+        let (bytes, flattened) = crate::pdf_out::encode_mixed(&mixed, dpi_x, dpi_y)?;
+        if flattened {
+            self.warn(crate::warning::Warning::new(
+                "W-vector-fallback",
+                "other: the pdf sink flattened the page to an image",
+            ));
+        }
         self.write_document(bytes, self.pdf_pages[0].width, self.pdf_pages[0].height, self.pdf_pages[0].rgba.clone(), "W-pdf-page-field")
     }
 
@@ -821,7 +836,8 @@ impl JobHost<'_> {
 impl pclxl::Host for JobHost<'_> {
     fn emit(&mut self, canvas: &Canvas, source_page: u32) -> Result<()> {
         let runs = canvas.text_runs().to_vec();
-        self.emit_painted(canvas.rasterize(0)?, &runs, source_page)
+        let vectors = canvas.recording();
+        self.emit_painted(canvas.rasterize(0)?, &runs, source_page, Some(vectors))
     }
     fn should_paint(&self, source_page: u32) -> bool {
         self.page_list.selects_streaming(source_page)
@@ -844,7 +860,8 @@ impl ps::Host for JobHost<'_> {
     fn emit(&mut self, canvas: &Canvas, source_page: u32) -> Result<()> {
         let band = self.params.int("band-height")?.max(0) as u32;
         let runs = canvas.text_runs().to_vec();
-        self.emit_painted(canvas.rasterize(band)?, &runs, source_page)
+        let vectors = canvas.recording();
+        self.emit_painted(canvas.rasterize(band)?, &runs, source_page, Some(vectors))
     }
     fn should_paint(&self, source_page: u32) -> bool {
         self.page_list.selects_streaming(source_page)
@@ -896,7 +913,8 @@ impl pdf::Host for JobHost<'_> {
     }
     fn emit(&mut self, canvas: Canvas, source: u32) -> Result<()> {
         let runs = canvas.text_runs().to_vec();
-        self.emit_painted(canvas.rasterize(0)?, &runs, source)
+        let vectors = canvas.recording();
+        self.emit_painted(canvas.rasterize(0)?, &runs, source, Some(vectors))
     }
     fn warn(&mut self, warning: Warning) {
         JobHost::warn(self, warning);
@@ -933,7 +951,8 @@ impl text::Host for JobHost<'_> {
     }
     fn emit(&mut self, canvas: Canvas, source: u32) -> Result<()> {
         let runs = canvas.text_runs().to_vec();
-        self.emit_painted(canvas.rasterize(0)?, &runs, source)
+        let vectors = canvas.recording();
+        self.emit_painted(canvas.rasterize(0)?, &runs, source, Some(vectors))
     }
     fn warn(&mut self, warning: Warning) {
         JobHost::warn(self, warning);
@@ -1191,10 +1210,10 @@ mod tests {
         job.sink = "pdf".into();
         let report = engine.run(job).unwrap();
         assert!(report.pages[0].png.starts_with(b"%PDF-1.7"));
-        assert!(report.warnings.iter().any(|warning| warning.code == "W-vector-fallback"));
-        let image = crate::pdf_out::first_image(&report.pages[0].png).unwrap();
-        assert_eq!(image.len(), 72 * 72 * 3);
-        assert!(image.chunks(3).all(|px| px == [255, 0, 0]));
+        assert!(report.warnings.iter().all(|warning| warning.code != "W-vector-fallback"));
+        let text = String::from_utf8_lossy(&report.pages[0].png);
+        assert!(text.contains("rg"), "{text}");
+        assert!(text.contains(" f\n") || text.contains("\nf\n"), "{text}");
     }
 
     #[test]

@@ -7,57 +7,176 @@ use flate2::write::ZlibEncoder;
 use flate2::Compression;
 
 use crate::error::{io, language, Result};
-use crate::graphics::Raster;
+use crate::graphics::{PageRecording, PathSeg, Raster};
+
+pub struct PdfPaint<'a> {
+    pub raster: &'a Raster,
+    pub vectors: Option<&'a PageRecording>,
+}
 
 pub fn encode(pages: &[Raster], dpi_x: f64, dpi_y: f64) -> Result<Vec<u8>> {
+    let wrapped: Vec<PdfPaint> = pages
+        .iter()
+        .map(|raster| PdfPaint { raster, vectors: None })
+        .collect();
+    encode_mixed(&wrapped, dpi_x, dpi_y).map(|(bytes, _)| bytes)
+}
+
+pub fn encode_mixed(pages: &[PdfPaint], dpi_x: f64, dpi_y: f64) -> Result<(Vec<u8>, bool)> {
     if pages.is_empty() {
         return Err(language("E-pdf-out", "pdf sink has no pages"));
     }
     if dpi_x <= 0.0 || dpi_y <= 0.0 {
         return Err(language("E-pdf-out", "pdf sink resolution must be positive"));
     }
+    let mut flattened = false;
     let mut objects: Vec<Vec<u8>> = Vec::new();
+    let mut page_objects: Vec<(String, Vec<Vec<u8>>, bool)> = Vec::new();
+    for page in pages {
+        if let Some(vectors) = page.vectors.filter(|vectors| !vectors.is_empty()) {
+            page_objects.push(vector_page(vectors)?);
+        } else {
+            flattened = true;
+            let pw = page.raster.width as f64 * 72.0 / dpi_x;
+            let ph = page.raster.height as f64 * 72.0 / dpi_y;
+            let rgb: Vec<u8> = page.raster.rgba.chunks(4).flat_map(|px| [px[0], px[1], px[2]]).collect();
+            let compressed = zlib(&rgb)?;
+            let content = format!("q\n{} 0 0 -{} 0 {} cm\n/Im0 Do\nQ\n", num(pw), num(ph), num(ph));
+            let image = image_stream(page.raster.width, page.raster.height, &compressed);
+            page_objects.push((content, vec![image], false));
+        }
+    }
     objects.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
     let mut kids = String::from("[");
-    for index in 0..pages.len() {
+    let mut next_id = 3usize;
+    let mut page_ids = Vec::new();
+    for (content, images, has_text) in &page_objects {
+        page_ids.push(next_id);
+        let _ = (content, images, has_text);
+        next_id += 2 + images.len();
+    }
+    for (index, id) in page_ids.iter().enumerate() {
         if index > 0 {
             kids.push(' ');
         }
-        kids.push_str(&format!("{} 0 R", page_id(index)));
+        kids.push_str(&format!("{id} 0 R"));
     }
     kids.push(']');
     objects.push(format!("<< /Type /Pages /Kids {kids} /Count {} >>", pages.len()).into_bytes());
-    for (index, page) in pages.iter().enumerate() {
-        let pw = page.width as f64 * 72.0 / dpi_x;
-        let ph = page.height as f64 * 72.0 / dpi_y;
-        let rgb: Vec<u8> = page.rgba.chunks(4).flat_map(|px| [px[0], px[1], px[2]]).collect();
-        let compressed = zlib(&rgb)?;
-        let content = format!("q\n{} 0 0 -{} 0 {} cm\n/Im0 Do\nQ\n", num(pw), num(ph), num(ph));
+    let mut cursor = 3usize;
+    for (index, (content, images, has_text)) in page_objects.iter().enumerate() {
+        let page_id = cursor;
+        let content_id = cursor + 1;
+        cursor += 2;
+        let image_ids: Vec<usize> = (0..images.len()).map(|_n| {
+            let id = cursor;
+            cursor += 1;
+            id
+        }).collect();
+        let pw = pages[index].vectors.map(|v| v.width_pt).unwrap_or_else(|| {
+            pages[index].raster.width as f64 * 72.0 / dpi_x
+        });
+        let ph = pages[index].vectors.map(|v| v.height_pt).unwrap_or_else(|| {
+            pages[index].raster.height as f64 * 72.0 / dpi_y
+        });
+        let mut resources = String::from("<< ");
+        if *has_text {
+            resources.push_str("/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> ");
+        }
+        if !image_ids.is_empty() {
+            resources.push_str("/XObject << ");
+            for (n, id) in image_ids.iter().enumerate() {
+                resources.push_str(&format!("/Im{n} {id} 0 R "));
+            }
+            resources.push_str(">> ");
+        }
+        resources.push_str(">>");
         objects.push(
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Contents {} 0 R /Resources << /XObject << /Im0 {} 0 R >> >> >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Contents {content_id} 0 R /Resources {resources} >>",
                 num(pw),
-                num(ph),
-                content_id(index),
-                image_id(index)
+                num(ph)
             )
             .into_bytes(),
         );
         objects.push(plain_stream(content.as_bytes()));
-        objects.push(image_stream(page.width, page.height, &compressed));
+        for image in images {
+            objects.push(image.clone());
+        }
+        let _ = page_id;
     }
-    write_file(&objects)
+    let bytes = write_file(&objects)?;
+    return Ok((bytes, flattened));
 }
 
-fn page_id(index: usize) -> usize {
-    3 + index * 3
+fn vector_page(page: &PageRecording) -> Result<(String, Vec<Vec<u8>>, bool)> {
+    let mut content = String::new();
+    let mut images = Vec::new();
+    for (index, image) in page.images.iter().enumerate() {
+        content.push_str(&format!(
+            "q\n{} 0 0 {} {} {} cm\n/Im{index} Do\nQ\n",
+            num(image.w),
+            num(image.h),
+            num(image.x),
+            num(image.y)
+        ));
+        let compressed = zlib(&image.rgb)?;
+        images.push(image_stream(image.width, image.height, &compressed));
+    }
+    for fill in &page.fills {
+        content.push_str(&format!(
+            "{} {} {} rg\n",
+            num(fill.red as f64 / 255.0),
+            num(fill.green as f64 / 255.0),
+            num(fill.blue as f64 / 255.0)
+        ));
+        for segment in &fill.segments {
+            match *segment {
+                PathSeg::Move(x, y) => content.push_str(&format!("{} {} m\n", num(x), num(y))),
+                PathSeg::Line(x, y) => content.push_str(&format!("{} {} l\n", num(x), num(y))),
+                PathSeg::Curve(x1, y1, x2, y2, x3, y3) => content.push_str(&format!(
+                    "{} {} {} {} {} {} c\n",
+                    num(x1),
+                    num(y1),
+                    num(x2),
+                    num(y2),
+                    num(x3),
+                    num(y3)
+                )),
+                PathSeg::Close => content.push_str("h\n"),
+            }
+        }
+        content.push_str("f\n");
+    }
+    for run in &page.text {
+        let size = if run.size > 0.0 { run.size } else { 12.0 };
+        content.push_str(&format!(
+            "BT\n/F1 {} Tf\n1 0 0 1 {} {} Tm\n({}) Tj\nET\n",
+            num(size),
+            num(run.x),
+            num(run.y),
+            pdf_text(&run.text)
+        ));
+    }
+    Ok((content, images, !page.text.is_empty()))
 }
-fn content_id(index: usize) -> usize {
-    4 + index * 3
+
+fn pdf_text(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        match ch {
+            '(' | ')' | '\\' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            ch if ch.is_ascii() && !ch.is_control() => out.push(ch),
+            ch => out.push_str(&format!("\\{:03o}", ch as u32)),
+        }
+    }
+    out
 }
-fn image_id(index: usize) -> usize {
-    5 + index * 3
-}
+
+
 
 fn plain_stream(data: &[u8]) -> Vec<u8> {
     let mut out = format!("<< /Length {} >>\nstream\n", data.len()).into_bytes();
