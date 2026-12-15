@@ -18,6 +18,7 @@ pub mod geometry;
 pub mod limits;
 pub mod output_name;
 pub mod param;
+pub mod sandbox;
 pub mod warning;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
