@@ -289,7 +289,45 @@ fn object_in_stream(bytes: &[u8], map: &HashMap<u32, Obj>, stream_id: u32, index
 }
 
 fn find_object_offset(bytes: &[u8], id: u32) -> Option<usize> {
-    let needle = format!("{id} 0 obj");
+    find_generation(bytes, id, 0)
+}
+
+fn stream_length(bytes: &[u8], dict: &[(String, Obj)]) -> Option<usize> {
+    match dict_get(dict, "Length") {
+        Some(Obj::Int(value)) if *value >= 0 => Some(*value as usize),
+        Some(Obj::Real(value)) if *value >= 0.0 => Some(*value as usize),
+        Some(Obj::Ref(id, generation)) => integer_object(bytes, *id, *generation),
+        _ => None,
+    }
+}
+
+fn integer_object(bytes: &[u8], id: u32, generation: u16) -> Option<usize> {
+    let at = find_generation(bytes, id, generation)?;
+    let mut cursor = Cursor { b: bytes, i: at };
+    let _ = cursor.int()?;
+    let _ = cursor.int()?;
+    cursor.skip();
+    if !cursor.consume(b"obj") {
+        return None;
+    }
+    let value = cursor.int()?;
+    if value < 0 { None } else { Some(value as usize) }
+}
+
+fn strip_stream_eol(mut data: Vec<u8>) -> Vec<u8> {
+    if data.last() == Some(&b'\n') {
+        data.pop();
+        if data.last() == Some(&b'\r') {
+            data.pop();
+        }
+    } else if data.last() == Some(&b'\r') {
+        data.pop();
+    }
+    data
+}
+
+fn find_generation(bytes: &[u8], id: u32, generation: u16) -> Option<usize> {
+    let needle = format!("{id} {generation} obj");
     let needle = needle.as_bytes();
     let mut index = 0;
     while index + needle.len() <= bytes.len() {
@@ -353,13 +391,15 @@ fn parse_object_at(bytes: &[u8], at: usize) -> Option<Obj> {
             Obj::Dict(d) => d.clone(),
             _ => return None,
         };
-        let length = dict_int(&dict, "Length").unwrap_or(0).max(0) as usize;
-        let data = if c.i + length <= bytes.len() && length > 0 {
+        let data = if let Some(length) = stream_length(bytes, &dict) {
+            if c.i + length > bytes.len() {
+                return None;
+            }
             bytes[c.i..c.i + length].to_vec()
         } else {
             let rest = &bytes[c.i..];
             let end = find_endstream(rest)?;
-            rest[..end].to_vec()
+            strip_stream_eol(rest[..end].to_vec())
         };
         let data = decode_stream(&dict, &data).ok()?;
         obj = Obj::Stream { dict, data };
@@ -2576,5 +2616,20 @@ mod tests {
         assert_eq!(raster.pixel(4, 21), [0, 0, 0, 255]);
         assert_eq!(raster.pixel(12, 21), [255, 255, 255, 255]);
         assert_eq!(raster.pixel(50, 30), [0, 180, 0, 255]);
+    }
+
+    #[test]
+    fn indirect_length_excludes_the_endstream_eol() {
+        let payload = b"ABCDEFGH";
+        let file = format!(
+            "5 0 obj\n{}\nendobj\n4 0 obj\n<< /Length 5 0 R >>\nstream\n{}\nendstream\nendobj\n",
+            payload.len(),
+            std::str::from_utf8(payload).unwrap()
+        );
+        let at = file.find("4 0 obj").unwrap();
+        let Obj::Stream { data, .. } = parse_object_at(file.as_bytes(), at).unwrap() else {
+            panic!("stream was not parsed");
+        };
+        assert_eq!(data, payload);
     }
 }
