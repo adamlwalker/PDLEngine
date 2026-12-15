@@ -1,7 +1,21 @@
-//! postscribe engine library.
+//! Postscribe reads page-description languages and paints them through one graphics model.
 //!
-//! Language front ends paint through the graphics model. Sinks consume that
-//! model. Documents do not choose the sandbox or open MCP sessions.
+//! The library is the source of behavior. Front ends paint into that model, and
+//! sinks consume it. A document cannot choose the sandbox or open an MCP session.
+//!
+//! # Example
+//!
+//! ```
+//! use postscribe::{Engine, Input, JobDesc};
+//!
+//! let mut job = JobDesc::default();
+//! job.inputs.push(Input::Bytes {
+//!     name: "page.ps".into(),
+//!     data: b"%!PS\nshowpage\n".to_vec(),
+//! });
+//! let report = Engine::builder().build().run(job).expect("empty page");
+//! assert_eq!(report.pages.len(), 1);
+//! ```
 
 #![forbid(unsafe_code)]
 

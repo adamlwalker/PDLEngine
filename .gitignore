@@ -8,3 +8,7 @@
 .DS_Store
 *.swp
 *~
+
+# Registry tokens stay in ~/.cargo/credentials.toml, never in this tree.
+.cargo/
+credentials.toml

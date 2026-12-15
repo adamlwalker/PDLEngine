@@ -5,8 +5,12 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage.workspace = true
 rust-version.workspace = true
-description = "Command-line adapter for the postscribe engine."
+description = "Command-line adapter for the Postscribe engine."
+readme = "../../README.md"
+keywords = ["pdf", "postscript", "pcl", "graphics", "cli"]
+categories = ["command-line-utilities", "graphics"]
 
 [[bin]]
 name = "postscribe"

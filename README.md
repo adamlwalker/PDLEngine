@@ -149,6 +149,18 @@ The number lives in the workspace `Cargo.toml` and in `VERSION`. `postscribe --v
 
 Apache License 2.0. See `LICENSE` and `NOTICE`.
 
+## Publishing
+
+Postscribe is not on crates.io yet. The package homepage is the repository, <https://github.com/adamlwalker/PDLEngine>. The crates.io token stays in the local Cargo credentials file and is not part of this tree.
+
+From a clean commit, check the package before uploading:
+
+```sh
+cargo package -p postscribe --list
+cargo publish -p postscribe --dry-run
+cargo publish -p postscribe-cli --dry-run
+```
+
 ## Layout
 
 | Path | Role |
