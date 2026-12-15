@@ -208,6 +208,34 @@ fn parse_object_at(bytes: &[u8], at: usize) -> Option<Obj> {
     Some(obj)
 }
 
+fn ascii_hex_decode(data: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut high = None;
+    for &byte in data {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte == b'>' {
+            if let Some(nibble) = high {
+                out.push(nibble << 4);
+            }
+            return Ok(out);
+        }
+        let nibble = match byte {
+            b'0'..=b'9' => byte - b'0',
+            b'A'..=b'F' => byte - b'A' + 10,
+            b'a'..=b'f' => byte - b'a' + 10,
+            _ => return Err(language("E-pdf-stream", "ASCII hex has a bad digit")),
+        };
+        if let Some(hi) = high.take() {
+            out.push((hi << 4) | nibble);
+        } else {
+            high = Some(nibble);
+        }
+    }
+    Err(language("E-pdf-stream", "ASCII hex is missing >"))
+}
+
 fn find_endstream(bytes: &[u8]) -> Option<usize> {
     bytes.windows(9).position(|w| w == b"endstream")
 }
@@ -223,6 +251,7 @@ fn decode_stream(dict: &[(String, Obj)], data: &[u8]) -> Result<Vec<u8>> {
         }
         // DCTDecode is a JPEG byte stream. The image painter decodes it.
         Some("DCTDecode") => Ok(data.to_vec()),
+        Some("ASCIIHexDecode") => ascii_hex_decode(data),
         Some(other) => Err(unsupported("E-pdf-filter", format!("filter {other} is not in this build"))),
         None => Ok(data.to_vec()),
     }
@@ -1821,6 +1850,37 @@ mod tests {
             Ok(_) => panic!("CMYK DCT was painted"),
         };
         assert_eq!(err.code, "E-pdf-filter");
+    }
+
+    #[test]
+    fn ascii_hex_stream_paints_and_pads_one_nibble() {
+        let raw = b"1 0 0 rg\n0 0 72 72 re\nf\n";
+        let mut hex = String::new();
+        for byte in raw {
+            hex.push_str(&format!("{byte:02X} "));
+        }
+        hex.push('>');
+        let bytes = assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "/Filter /ASCIIHexDecode", hex.as_bytes()),
+        ]);
+        let host = paint(&bytes, true).unwrap();
+        assert_eq!(host.raster.unwrap().pixel(10, 10), [255, 0, 0, 255]);
+
+        let padded = decode_stream(
+            &[("Filter".into(), Obj::Name("ASCIIHexDecode".into()))],
+            b"48 69 3>",
+        )
+        .unwrap();
+        assert_eq!(padded, b"Hi0");
+        let err = decode_stream(
+            &[("Filter".into(), Obj::Name("ASCIIHexDecode".into()))],
+            b"4G>",
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-pdf-stream");
     }
 
     fn form_pdf(form_dict: &str, form_content: &[u8]) -> Vec<u8> {
