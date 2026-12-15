@@ -23,6 +23,7 @@ pub mod graphics;
 pub mod jpeg;
 pub mod limits;
 pub mod matrix;
+pub mod mcp;
 pub mod output_name;
 pub mod param;
 pub mod pdf;

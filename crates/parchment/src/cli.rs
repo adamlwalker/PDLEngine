@@ -50,6 +50,9 @@ fn execute_inner(
     stdout: &mut Vec<u8>,
     stderr: &mut Vec<u8>,
 ) -> crate::error::Result<i32> {
+    if args.first().map(String::as_str) == Some("mcp") {
+        return mcp_command(args, env, stdout, stderr);
+    }
     let parsed = parse(args)?;
     if parsed.help {
         let _ = write!(stdout, "{}", help_text());
@@ -326,6 +329,56 @@ Specification: {SPEC_REVISION}
     )
 }
 
+fn mcp_command(
+    args: &[String],
+    env: &[(String, String)],
+    stdout: &mut Vec<u8>,
+    stderr: &mut Vec<u8>,
+) -> crate::error::Result<i32> {
+    let mut builder = Engine::builder();
+    if let Some((_, path)) = env.iter().find(|(key, _)| key == "PARCHMENT_MCP_CONFIG") {
+        let text = fs::read_to_string(path).map_err(|err| crate::error::io("E-mcp-config", err.to_string()))?;
+        builder.apply_mcp_config(&text)?;
+    }
+    let mut engine = builder.build();
+    match args.get(1).map(String::as_str) {
+        Some("list-servers") => {
+            for (name, transport) in engine.mcp_list_servers() {
+                let _ = writeln!(stdout, "{name}\t{transport}");
+            }
+            Ok(0)
+        }
+        Some("list-tools") => {
+            let server = args.get(2).ok_or_else(|| crate::error::usage("E-usage", "mcp list-tools SERVER"))?;
+            for tool in engine.mcp_list_tools(server)? {
+                let _ = writeln!(stdout, "{tool}");
+            }
+            let _ = stderr;
+            Ok(0)
+        }
+        Some("call") => {
+            let server = args.get(2).ok_or_else(|| crate::error::usage("E-usage", "mcp call SERVER TOOL"))?;
+            let tool = args.get(3).ok_or_else(|| crate::error::usage("E-usage", "mcp call SERVER TOOL"))?;
+            let mut json_args = "{}".to_string();
+            let mut i = 4;
+            while i < args.len() {
+                if args[i] == "--json" {
+                    json_args = args.get(i + 1).cloned().unwrap_or_else(|| "{}".into());
+                }
+                i += 1;
+            }
+            let arguments = crate::mcp::Json::parse(&json_args).map_err(|err| crate::error::usage("E-mcp-json", err))?;
+            let value = engine.mcp_call_tool(server, tool, arguments)?;
+            let _ = writeln!(stdout, "{value}");
+            Ok(0)
+        }
+        _ => Err(crate::error::usage(
+            "E-usage",
+            "mcp commands: list-servers, list-tools SERVER, call SERVER TOOL --json ARGS",
+        )),
+    }
+}
+
 pub fn version_text() -> String {
     format!(
         "parchment {VERSION}\nspec {SPEC_REVISION}\ngroups {}\n",
@@ -393,6 +446,34 @@ mod tests {
             &mut err,
         );
         assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+    }
+
+    #[test]
+    fn mcp_list_servers_prints_no_token() {
+        let dir = std::env::temp_dir().join(format!("parchment-mcp-cli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("mcp.conf");
+        std::fs::write(
+            &config,
+            "[server demo]\ntransport = stdio\ncommand = /bin/echo\ntoken = super-secret-token\n",
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = execute(
+            &["mcp".into(), "list-servers".into()],
+            true,
+            b"",
+            &[("PARCHMENT_MCP_CONFIG".into(), config.display().to_string())],
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("demo\tstdio"));
+        assert!(!text.contains("super-secret-token"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

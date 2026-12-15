@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::detect::{self, Language};
 use crate::error::{cancelled, internal, limit, unsupported, usage, Result};
@@ -109,11 +110,12 @@ pub struct JobReport {
 pub struct EngineBuilder {
     params: Store,
     sandbox_off: bool,
+    mcp: crate::mcp::Catalog,
 }
 
 impl EngineBuilder {
     pub fn new() -> Self {
-        Self { params: Store::builtin(), sandbox_off: false }
+        Self { params: Store::builtin(), sandbox_off: false, mcp: crate::mcp::Catalog::default() }
     }
 
     pub fn apply_site(&mut self, text: &str) -> Result<()> {
@@ -146,8 +148,19 @@ impl EngineBuilder {
         let _ = self.params.set("sandbox", Value::Name("off".into()));
     }
 
+    pub fn apply_mcp_config(&mut self, text: &str) -> Result<()> {
+        self.mcp = crate::mcp::Catalog::from_config(text)?;
+        Ok(())
+    }
+
     pub fn build(self) -> Engine {
-        Engine { params: self.params, sandbox_off: self.sandbox_off, poisoned: false, callback: false }
+        Engine {
+            params: self.params,
+            sandbox_off: self.sandbox_off,
+            poisoned: false,
+            callback: false,
+            mcp: self.mcp,
+        }
     }
 }
 
@@ -162,11 +175,31 @@ pub struct Engine {
     sandbox_off: bool,
     poisoned: bool,
     callback: bool,
+    mcp: crate::mcp::Catalog,
 }
 
 impl Engine {
     pub fn builder() -> EngineBuilder {
         EngineBuilder::new()
+    }
+
+    pub fn mcp_connections(&self) -> u32 {
+        self.mcp.connections()
+    }
+
+    pub fn mcp_list_servers(&self) -> Vec<(String, String)> {
+        self.mcp.list_servers()
+    }
+
+    pub fn mcp_list_tools(&mut self, name: &str) -> Result<Vec<String>> {
+        let timeout = Duration::from_secs(self.params.int("mcp-timeout")?.max(1) as u64);
+        self.mcp.list_tools(name, timeout)
+    }
+
+    pub fn mcp_call_tool(&mut self, name: &str, tool: &str, arguments: crate::mcp::Json) -> Result<crate::mcp::Json> {
+        let timeout = Duration::from_secs(self.params.int("mcp-timeout")?.max(1) as u64);
+        let max_bytes = self.params.int("mcp-max-bytes")?.max(0) as u64;
+        self.mcp.call_tool(name, tool, arguments, timeout, max_bytes)
     }
 
     pub fn get(&self, name: &str) -> Result<crate::param::Value> {
@@ -802,6 +835,22 @@ mod tests {
         let blue = b.run(square_job("%!PS\n0 0 1 setrgbcolor 0 0 72 72 rectfill showpage\n")).unwrap();
         assert_eq!(red.pages[0].rgba[2], 0);
         assert_eq!(blue.pages[0].rgba[2], 255);
+    }
+
+    #[test]
+    fn a_document_cannot_open_an_mcp_session() {
+        let mut builder = Engine::builder();
+        builder
+            .apply_mcp_config("[server demo]\ntransport = stdio\ncommand = /bin/echo\ntoken = super-secret-token\n")
+            .unwrap();
+        let mut engine = builder.build();
+        let report = engine
+            .run(square_job("%!PS\n(demo super-secret-token) print\nshowpage\n"))
+            .unwrap();
+        assert_eq!(engine.mcp_connections(), 0);
+        assert!(report.stdout.windows(4).any(|w| w == b"demo"));
+        let listed = format!("{:?}", engine.mcp_list_servers());
+        assert!(!listed.contains("super-secret-token"));
     }
 
     #[test]
