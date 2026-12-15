@@ -498,6 +498,7 @@ fn apply_filter(name: &str, parms: Option<&[(String, Obj)]>, data: &[u8]) -> Res
         "DCTDecode" => Ok(data.to_vec()),
         "ASCIIHexDecode" => ascii_hex_decode(data),
         "ASCII85Decode" => ascii85_decode(data),
+        "RunLengthDecode" => run_length_decode(data),
         other => Err(unsupported(
             "E-pdf-filter",
             format!("filter {other} is not in this build"),
@@ -634,6 +635,34 @@ fn ascii85_decode(data: &[u8]) -> Result<Vec<u8>> {
         }
     }
     Err(language("E-pdf-stream", "ASCII85 is missing ~>"))
+}
+
+fn run_length_decode(data: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < data.len() {
+        let length = data[index];
+        index += 1;
+        if length == 128 {
+            break;
+        }
+        if length < 128 {
+            let count = length as usize + 1;
+            if index + count > data.len() {
+                return Err(language("E-pdf-stream", "run length literal is short"));
+            }
+            out.extend_from_slice(&data[index..index + count]);
+            index += count;
+        } else {
+            let count = 257 - length as usize;
+            let Some(byte) = data.get(index).copied() else {
+                return Err(language("E-pdf-stream", "run length repeat is short"));
+            };
+            index += 1;
+            out.extend(std::iter::repeat(byte).take(count));
+        }
+    }
+    Ok(out)
 }
 
 fn emit_ascii85(out: &mut Vec<u8>, group: &[u32; 5], count: usize) -> Result<()> {
@@ -2909,6 +2938,23 @@ mod tests {
             panic!("stream was not parsed");
         };
         assert_eq!(data, payload);
+    }
+
+    #[test]
+    fn run_length_decode_expands_repeats_and_literals() {
+        let encoded = [252, b'A', 0, b'B', 128];
+        let out = decode_stream(
+            &[("Filter".into(), Obj::Name("RunLengthDecode".into()))],
+            &encoded,
+        )
+        .unwrap();
+        assert_eq!(out, b"AAAAAB");
+        let err = decode_stream(
+            &[("Filter".into(), Obj::Name("RunLengthDecode".into()))],
+            &[0],
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "E-pdf-stream");
     }
 
     #[test]
