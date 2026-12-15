@@ -29,6 +29,7 @@ pub mod ps;
 pub mod sandbox;
 pub mod sink;
 pub mod text;
+pub mod trace;
 pub mod warning;
 
 pub use engine::{CancelToken, Engine, EngineBuilder, Input, JobDesc, JobReport, OutputDest};
