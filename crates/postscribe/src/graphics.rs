@@ -185,6 +185,10 @@ struct GState {
     overprint_fill: bool,
     overprint_stroke: bool,
     font_size: f64,
+    char_space: f64,
+    word_space: f64,
+    leading: f64,
+    horiz_scale: f64,
 }
 
 pub struct Canvas {
@@ -284,6 +288,10 @@ impl Canvas {
                 overprint_fill: false,
                 overprint_stroke: false,
                 font_size: 12.0,
+                char_space: 0.0,
+                word_space: 0.0,
+                leading: 0.0,
+                horiz_scale: 100.0,
             },
             stack: Vec::new(),
             ops: Vec::new(),
@@ -408,6 +416,38 @@ impl Canvas {
 
     pub fn set_font_size(&mut self, size: f64) {
         self.gs.font_size = size;
+    }
+
+    pub fn set_char_space(&mut self, space: f64) {
+        self.gs.char_space = space;
+    }
+
+    pub fn char_space(&self) -> f64 {
+        self.gs.char_space
+    }
+
+    pub fn set_word_space(&mut self, space: f64) {
+        self.gs.word_space = space;
+    }
+
+    pub fn word_space(&self) -> f64 {
+        self.gs.word_space
+    }
+
+    pub fn set_leading(&mut self, leading: f64) {
+        self.gs.leading = leading;
+    }
+
+    pub fn leading(&self) -> f64 {
+        self.gs.leading
+    }
+
+    pub fn set_horizontal_scale(&mut self, percent: f64) {
+        self.gs.horiz_scale = percent;
+    }
+
+    pub fn horizontal_scale(&self) -> f64 {
+        self.gs.horiz_scale
     }
 
     pub fn new_path(&mut self) {

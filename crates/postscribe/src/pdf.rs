@@ -662,10 +662,33 @@ fn apply_op(
         "Td" | "TD" => {
             let ty = n(stack)?;
             let tx = n(stack)?;
+            if op == "TD" {
+                canvas.set_leading(-ty);
+            }
             text.line_x += tx;
             text.line_y += ty;
             text.x = text.line_x;
             text.y = text.line_y;
+            Ok(())
+        }
+        "T*" => {
+            next_line(text, canvas);
+            Ok(())
+        }
+        "Tc" => {
+            canvas.set_char_space(n(stack)?);
+            Ok(())
+        }
+        "Tw" => {
+            canvas.set_word_space(n(stack)?);
+            Ok(())
+        }
+        "Tz" => {
+            canvas.set_horizontal_scale(n(stack)?);
+            Ok(())
+        }
+        "TL" => {
+            canvas.set_leading(n(stack)?);
             Ok(())
         }
         "Tm" => {
@@ -689,31 +712,39 @@ fn apply_op(
                 match item {
                     Tok::Str(bytes) => {
                         let shown = String::from_utf8_lossy(&bytes).into_owned();
-                        canvas.move_to(text.x, text.y)?;
-                        canvas.set_font_size(text.size);
-                        canvas.show_text(&shown)?;
-                        text.x += shown.chars().count() as f64 * text.size * 0.6;
+                        show_pdf_text(canvas, text, &shown)?;
                     }
-                    Tok::Num(adjust) => text.x -= adjust / 1000.0 * text.size,
+                    Tok::Num(adjust) => {
+                        let scale = canvas.horizontal_scale() / 100.0;
+                        text.x -= adjust / 1000.0 * text.size * scale;
+                    }
                     _ => {}
                 }
             }
             Ok(())
         }
-        "Tj" | "'" => {
+        "Tj" | "'" | "\"" => {
+            if op == "\"" {
+                let shown = match stack.pop() {
+                    Some(Tok::Str(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+                    _ => String::new(),
+                };
+                let char_space = n(stack)?;
+                let word_space = n(stack)?;
+                canvas.set_char_space(char_space);
+                canvas.set_word_space(word_space);
+                next_line(text, canvas);
+                show_pdf_text(canvas, text, &shown)?;
+                return Ok(());
+            }
             if op == "'" {
-                text.line_y -= text.size * 1.2;
-                text.x = text.line_x;
-                text.y = text.line_y;
+                next_line(text, canvas);
             }
             let shown = match stack.pop() {
                 Some(Tok::Str(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
                 _ => String::new(),
             };
-            canvas.move_to(text.x, text.y)?;
-            canvas.set_font_size(text.size);
-            canvas.show_text(&shown)?;
-            text.x += shown.chars().count() as f64 * text.size * 0.6;
+            show_pdf_text(canvas, text, &shown)?;
             Ok(())
         }
         "Do" => {
@@ -733,6 +764,27 @@ fn apply_op(
             }
         }
     }
+}
+
+fn next_line(text: &mut TextPos, canvas: &Canvas) {
+    text.line_y -= canvas.leading();
+    text.x = text.line_x;
+    text.y = text.line_y;
+}
+
+fn show_pdf_text(canvas: &mut Canvas, text: &mut TextPos, shown: &str) -> Result<()> {
+    let scale = canvas.horizontal_scale() / 100.0;
+    let glyph = text.size * 0.6 * scale;
+    canvas.set_font_size(text.size);
+    for ch in shown.chars() {
+        canvas.move_to(text.x, text.y)?;
+        canvas.show_text(&ch.to_string())?;
+        text.x += glyph + canvas.char_space() * scale;
+        if ch == ' ' {
+            text.x += canvas.word_space() * scale;
+        }
+    }
+    Ok(())
 }
 
 fn resolve(doc: &Doc, obj: Option<&Obj>) -> Result<Obj> {
@@ -1446,8 +1498,31 @@ mod tests {
         paint_content(b"BT /F1 12 Tf 10 40 Td [(AB) -200 (CD)] TJ ET", &mut canvas).unwrap();
         let text = crate::graphics::layout_text(canvas.text_runs(), false);
         assert_eq!(text, "ABCD");
-        let gap = canvas.text_runs()[1].x - canvas.text_runs()[0].x;
+        let c = canvas.text_runs().iter().find(|run| run.text == "C").unwrap();
+        let gap = c.x - canvas.text_runs()[0].x;
         assert!(gap > 12.0 * 0.6 * 2.0, "{gap}");
+    }
+
+    #[test]
+    fn character_spacing_survives_q_and_word_spacing_opens_a_gap() {
+        let mut canvas = Canvas::new(300, 80, 72.0, 72.0, false).unwrap();
+        paint_content(
+            b"BT /F1 10 Tf 10 40 Td 10 Tc q 0 Tc Q (AB) Tj ET",
+            &mut canvas,
+        )
+        .unwrap();
+        let gap = canvas.text_runs()[1].x - canvas.text_runs()[0].x;
+        assert!((gap - 16.0).abs() < 0.01, "{gap}");
+
+        let mut canvas = Canvas::new(300, 80, 72.0, 72.0, false).unwrap();
+        paint_content(b"BT /F1 10 Tf 0 40 Td 30 Tw (A B) Tj ET", &mut canvas).unwrap();
+        let b_run = canvas.text_runs().iter().find(|run| run.text == "B").unwrap();
+        assert!((b_run.x - 42.0).abs() < 0.01, "{}", b_run.x);
+
+        let mut canvas = Canvas::new(200, 80, 72.0, 72.0, false).unwrap();
+        paint_content(b"BT /F1 10 Tf 10 50 Td 20 TL (Hi) Tj T* (Lo) Tj ET", &mut canvas).unwrap();
+        let lo = canvas.text_runs().iter().find(|run| run.text == "L").unwrap();
+        assert!((lo.y - 30.0).abs() < 0.01, "{}", lo.y);
     }
 
     #[test]
