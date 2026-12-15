@@ -1,0 +1,16 @@
+[package]
+name = "parchment-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Command-line adapter for the Parchment engine."
+
+[[bin]]
+name = "parchment"
+path = "src/main.rs"
+
+[dependencies]
+parchment = { path = "../parchment" }

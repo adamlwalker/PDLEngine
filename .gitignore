@@ -1,0 +1,10 @@
+# The software specification is local source material and is not part of the public tree.
+/SRS/
+
+# Build
+/target/
+
+# OS and editor
+.DS_Store
+*.swp
+*~

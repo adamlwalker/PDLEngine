@@ -1,0 +1,36 @@
+//! Parchment engine library.
+//!
+//! Language front ends paint through the graphics model. Sinks consume that
+//! model. Documents do not choose the sandbox or open MCP sessions.
+
+#![forbid(unsafe_code)]
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const SPEC_REVISION: &str = "parchment-srs-1";
+
+/// Feature groups compiled into this build. The catalog's review groups stay
+/// until a later commit removes them.
+pub const FEATURE_GROUPS: &[&str] = &[
+    "FG-01", "FG-02", "FG-03", "FG-04", "FG-05", "FG-06", "FG-07", "FG-08", "FG-09", "FG-10",
+    "FG-11", "FG-12", "FG-13", "FG-14", "FG-15", "FG-16", "FG-17", "FG-18", "FG-19", "FG-20",
+    "FG-21", "FG-22", "FG-23", "FG-24", "FG-25", "FG-26", "FG-27", "FG-28", "FG-29", "FG-30",
+];
+
+/// Sinks this build can select. `display` is the default when no output path is set.
+pub const SINKS: &[&str] = &[
+    "png", "jpeg", "tiff", "tiff-fax", "bmp", "pnm", "raw", "display", "pdf", "ps",
+];
+
+pub const DEFAULT_SINK_WITH_OUTPUT: &str = "png";
+pub const DEFAULT_SINK_WITHOUT_OUTPUT: &str = "display";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_file_matches_package() {
+        let file = include_str!("../../../VERSION");
+        assert_eq!(file.trim(), VERSION);
+    }
+}

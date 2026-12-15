@@ -1,0 +1,27 @@
+# External specifications this tree was written against.
+# Tests name the pin they exercise. See the product specification for the contract.
+
+[product]
+name = "parchment"
+spec-revision = "parchment-srs-1"
+numeric-format = "ieee754-binary64"
+
+[pins]
+postscript = "PostScript Language Reference Manual, third edition"
+pdf = ["ISO 32000-1:2008", "ISO 32000-2:2020"]
+pdf-a = ["ISO 19005-1", "ISO 19005-2", "ISO 19005-3"]
+pdf-x = ["ISO 15930-1", "ISO 15930-4", "ISO 15930-6", "ISO 15930-7"]
+icc = "ICC.1:2010"
+pcl5 = "Hewlett-Packard PCL 5 technical reference, product subset"
+hpgl = "Hewlett-Packard HP-GL/2 and RTL reference, product subset"
+pclxl = "Hewlett-Packard PCL XL feature reference, product subset"
+xps = "XML Paper Specification 1.0, product subset"
+mcp = "MCP JSON-RPC 2.0, lifecycle initialize/initialized/ping/tools/resources/prompts"
+images = [
+    "ISO/IEC 10918",
+    "ISO/IEC 15948",
+    "TIFF 6.0",
+    "ISO/IEC 15444",
+    "ITU-T T.88",
+    "ITU-T T.832",
+]
