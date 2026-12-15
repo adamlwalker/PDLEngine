@@ -221,6 +221,8 @@ fn decode_stream(dict: &[(String, Obj)], data: &[u8]) -> Result<Vec<u8>> {
             z.read_to_end(&mut out).map_err(|_| language("E-pdf-stream", "flate decode failed"))?;
             Ok(out)
         }
+        // DCTDecode is a JPEG byte stream. The image painter decodes it.
+        Some("DCTDecode") => Ok(data.to_vec()),
         Some(other) => Err(unsupported("E-pdf-filter", format!("filter {other} is not in this build"))),
         None => Ok(data.to_vec()),
     }
@@ -988,13 +990,17 @@ fn paint_image_xobject(
         }
     };
     crate::limits::check_raster_bytes(width, height, components as u32, ctx.memory_cap)?;
-    let expect = (width as usize)
-        .saturating_mul(height as usize)
-        .saturating_mul(components as usize);
-    if data.len() < expect {
-        return Err(language("E-pdf-image", "image sample count is short"));
-    }
-    let samples = data[..expect].to_vec();
+    let samples = if dict_name(dict, "Filter").as_deref() == Some("DCTDecode") {
+        dct_samples(data, width, height, components, ctx.memory_cap)?
+    } else {
+        let expect = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(components as usize);
+        if data.len() < expect {
+            return Err(language("E-pdf-image", "image sample count is short"));
+        }
+        data[..expect].to_vec()
+    };
     if dict_get(dict, "SMask").is_some() || dict_get(dict, "Mask").is_some() {
         ctx.warnings.push(Warning::new(
             "W-pdf-image-mask",
@@ -1012,6 +1018,32 @@ fn paint_image_xobject(
         interpolate,
         canvas,
     )
+}
+
+fn dct_samples(data: &[u8], width: u32, height: u32, components: u8, memory_cap: u64) -> Result<Vec<u8>> {
+    if components == 4 {
+        return Err(unsupported("E-pdf-filter", "CMYK DCT images are not in this build"));
+    }
+    let decoded = crate::jpeg::decode(data, memory_cap)?;
+    if decoded.cmyk {
+        return Err(unsupported("E-pdf-filter", "CMYK DCT images are not in this build"));
+    }
+    if decoded.raster.width != width || decoded.raster.height != height {
+        return Err(language(
+            "E-pdf-image",
+            "DCT dimensions do not match the image dictionary",
+        ));
+    }
+    if components == 1 {
+        Ok(decoded.raster.rgba.chunks(4).map(|px| px[0]).collect())
+    } else {
+        Ok(decoded
+            .raster
+            .rgba
+            .chunks(4)
+            .flat_map(|px| [px[0], px[1], px[2]])
+            .collect())
+    }
 }
 
 fn paint_device_image(
@@ -1737,6 +1769,58 @@ mod tests {
             Ok(_) => panic!("image mask was painted"),
         };
         assert_eq!(err.code, "E-pdf-image");
+    }
+
+    #[test]
+    fn dct_image_xobject_keeps_the_top_row_on_top() {
+        let mut rgba = vec![255, 0, 0, 255].repeat(8 * 8);
+        rgba.extend(vec![0, 0, 255, 255].repeat(8 * 8));
+        let jpeg = crate::jpeg::encode(
+            &crate::graphics::Raster { width: 8, height: 16, rgba },
+            100,
+            false,
+            false,
+        )
+        .unwrap();
+        let image = stream_obj(
+            5,
+            "/Type /XObject /Subtype /Image /Width 8 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
+            &jpeg,
+        );
+        let bytes = assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", b"q 72 0 0 72 0 0 cm /Im Do Q"),
+            image,
+        ]);
+        let host = paint(&bytes, true).unwrap();
+        let raster = host.raster.unwrap();
+        let top = raster.pixel(36, 0);
+        let bottom = raster.pixel(36, 71);
+        assert!(top[0] > 200 && top[2] < 80, "{top:?}");
+        assert!(bottom[2] > 200 && bottom[0] < 80, "{bottom:?}");
+    }
+
+    #[test]
+    fn cmyk_dct_is_unsupported() {
+        let image = stream_obj(
+            5,
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode",
+            &[0xFF, 0xD8, 0xFF, 0xD9],
+        );
+        let bytes = assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", b"/Im Do"),
+            image,
+        ]);
+        let err = match paint(&bytes, true) {
+            Err(err) => err,
+            Ok(_) => panic!("CMYK DCT was painted"),
+        };
+        assert_eq!(err.code, "E-pdf-filter");
     }
 
     fn form_pdf(form_dict: &str, form_content: &[u8]) -> Vec<u8> {

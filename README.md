@@ -126,7 +126,7 @@ Working now:
 - Path fills, strokes, clips, and images at pixel centers, including banded opaque pages
 - PNG, PNM, raw, and BMP output
 - A PostScript subset: paths, color, text, control, and sandboxed file operators
-- A PDF subset: classic xref, Flate streams, path painting, line cap, join, miter, clip, separate fill and stroke color (`g`/`G`, `rg`/`RG`, `k`/`K`), positioned text (`Tf`, `Td`, `Tm`, `Tj`, `TJ`, `Tc`, `Tw`, `TL`, `T*`), 8-bit DeviceGray, DeviceRGB, and DeviceCMYK image XObjects and inline images, and form XObjects. Image masks, dashes, and inline filters are not painted yet.
+- A PDF subset: classic xref, Flate streams, path painting, line cap, join, miter, clip, separate fill and stroke color (`g`/`G`, `rg`/`RG`, `k`/`K`), positioned text (`Tf`, `Td`, `Tm`, `Tj`, `TJ`, `Tc`, `Tw`, `TL`, `T*`), 8-bit DeviceGray, DeviceRGB, and DeviceCMYK image XObjects, DCTDecode JPEG images, inline images, and form XObjects. Image masks, dashes, CMYK DCT, and inline filters are not painted yet.
 - Plain text, PNG, JPEG, and TIFF input
 - PNG, JPEG, TIFF, PNM, raw, BMP, and PDF output
 - A text sink, plus `bbox` and `ink` measurement sinks
