@@ -179,6 +179,8 @@ struct GState {
     cap: LineCap,
     join: LineJoin,
     miter_limit: f64,
+    dash: Vec<f64>,
+    dash_phase: f64,
     flatness: f64,
     alpha: f64,
     blend: BlendMode,
@@ -282,6 +284,8 @@ impl Canvas {
                 cap: LineCap::Butt,
                 join: LineJoin::Miter,
                 miter_limit: 10.0,
+                dash: Vec::new(),
+                dash_phase: 0.0,
                 flatness: 0.5,
                 alpha: 1.0,
                 blend: BlendMode::Normal,
@@ -353,6 +357,11 @@ impl Canvas {
 
     pub fn set_miter_limit(&mut self, limit: f64) {
         self.gs.miter_limit = limit;
+    }
+
+    pub fn set_dash(&mut self, pattern: Vec<f64>, phase: f64) {
+        self.gs.dash = pattern;
+        self.gs.dash_phase = phase;
     }
 
     pub fn set_fill_gray(&mut self, g: f64) {
@@ -512,6 +521,8 @@ impl Canvas {
             self.gs.cap,
             self.gs.join,
             self.gs.miter_limit,
+            &self.gs.dash,
+            self.gs.dash_phase,
         );
         let color = device_to_rgba(self.gs.stroke_cs, &self.gs.stroke[..self.gs.stroke_n], 1.0);
         self.ops.push(Op::Paint(Paint {
@@ -1008,13 +1019,106 @@ fn ray_cross(a: Point, b: Point, x: f64, y: f64) -> i32 {
     if x < xint { dir } else { 0 }
 }
 
-fn stroke_outline(subs: &[Subpath], width: f64, cap: LineCap, join: LineJoin, miter_limit: f64) -> Path {
+fn dash_is_solid(pattern: &[f64]) -> bool {
+    pattern.is_empty() || pattern.iter().all(|value| *value <= 0.0)
+}
+
+fn dash_cursor(pattern: &[f64], phase: f64) -> (usize, f64) {
+    let total: f64 = pattern.iter().map(|value| value.max(0.0)).sum();
+    let mut phase = if total > 0.0 { phase.rem_euclid(total) } else { 0.0 };
+    let mut index = 0usize;
+    for _ in 0..pattern.len().saturating_mul(4).max(1) {
+        let span = pattern[index].max(0.0);
+        if span <= 1e-9 {
+            index = (index + 1) % pattern.len();
+            continue;
+        }
+        if phase < span {
+            return (index, span - phase);
+        }
+        phase -= span;
+        index = (index + 1) % pattern.len();
+    }
+    (0, pattern.first().copied().unwrap_or(0.0).max(0.0))
+}
+
+fn apply_dash(subs: &[Subpath], pattern: &[f64], phase: f64) -> Vec<Subpath> {
+    let mut out = Vec::new();
+    for sub in subs {
+        let pts = &sub.pts;
+        if pts.len() < 2 {
+            continue;
+        }
+        let (mut index, mut left) = dash_cursor(pattern, phase);
+        let mut on = index % 2 == 0;
+        let mut current: Option<Subpath> = None;
+        let seg_count = if sub.closed { pts.len() } else { pts.len() - 1 };
+        for seg in 0..seg_count {
+            let mut here = pts[seg];
+            let end = pts[(seg + 1) % pts.len()];
+            let dx = end.x - here.x;
+            let dy = end.y - here.y;
+            let mut remain = (dx * dx + dy * dy).sqrt();
+            if remain < 1e-9 {
+                continue;
+            }
+            let ux = dx / remain;
+            let uy = dy / remain;
+            let mut steps = 0;
+            while remain > 1e-9 && steps < 100_000 {
+                steps += 1;
+                if left <= 1e-9 {
+                    index = (index + 1) % pattern.len();
+                    left = pattern[index].max(0.0);
+                    on = index % 2 == 0;
+                    if left <= 1e-9 {
+                        continue;
+                    }
+                }
+                let step = remain.min(left);
+                let next = Point { x: here.x + ux * step, y: here.y + uy * step };
+                if on {
+                    let path = current.get_or_insert_with(|| Subpath { pts: vec![here], closed: false });
+                    path.pts.push(next);
+                } else if let Some(done) = current.take() {
+                    if done.pts.len() >= 2 {
+                        out.push(done);
+                    }
+                }
+                here = next;
+                remain -= step;
+                left -= step;
+            }
+        }
+        if let Some(done) = current.take() {
+            if done.pts.len() >= 2 {
+                out.push(done);
+            }
+        }
+    }
+    out
+}
+
+fn stroke_outline(
+    subs: &[Subpath],
+    width: f64,
+    cap: LineCap,
+    join: LineJoin,
+    miter_limit: f64,
+    dash: &[f64],
+    phase: f64,
+) -> Path {
     let mut path = Path::default();
     let hw = (width * 0.5).max(0.0);
     if hw == 0.0 {
         return path;
     }
-    for sub in subs {
+    let dashed = if dash_is_solid(dash) {
+        subs.to_vec()
+    } else {
+        apply_dash(subs, dash, phase)
+    };
+    for sub in &dashed {
         if sub.pts.len() < 2 {
             continue;
         }

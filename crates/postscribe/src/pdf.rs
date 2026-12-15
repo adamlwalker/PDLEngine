@@ -109,12 +109,32 @@ fn try_xref(bytes: &[u8]) -> Option<Doc> {
     let start = text.rfind("startxref\n").or_else(|| text.rfind("startxref\r\n"))?;
     let rest = text[start..].lines().nth(1)?.trim();
     let xref_at: usize = rest.parse().ok()?;
-    let mut cursor = Cursor { b: bytes, i: xref_at };
+    let mut map = HashMap::new();
+    read_xref(bytes, xref_at, &mut map, 0)?;
+    if map.is_empty() {
+        return None;
+    }
+    Some(Doc { objs: map })
+}
+
+fn read_xref(bytes: &[u8], at: usize, map: &mut HashMap<u32, Obj>, depth: usize) -> Option<()> {
+    if depth > 16 || at >= bytes.len() {
+        return Some(());
+    }
+    let mut cursor = Cursor { b: bytes, i: at };
+    cursor.skip();
+    if cursor.starts(b"xref") {
+        read_classic_xref(bytes, at, map, depth)
+    } else {
+        read_xref_stream(bytes, at, map, depth)
+    }
+}
+
+fn read_classic_xref(bytes: &[u8], at: usize, map: &mut HashMap<u32, Obj>, depth: usize) -> Option<()> {
+    let mut cursor = Cursor { b: bytes, i: at };
     if !cursor.consume(b"xref") {
         return None;
     }
-    cursor.skip();
-    let mut map = HashMap::new();
     loop {
         cursor.skip();
         if cursor.starts(b"trailer") {
@@ -131,15 +151,154 @@ fn try_xref(bytes: &[u8]) -> Option<Doc> {
             cursor.i += 1;
             if flag == b'n' {
                 if let Some(obj) = parse_object_at(bytes, offset) {
-                    map.insert(start_id + n, obj);
+                    map.entry(start_id + n).or_insert(obj);
                 }
             }
         }
     }
-    if map.is_empty() {
+    if cursor.consume(b"trailer") {
+        if let Ok(Obj::Dict(dict)) = cursor.parse_value() {
+            if let Some(prev) = dict_int(&dict, "Prev") {
+                read_xref(bytes, prev as usize, map, depth + 1);
+            }
+        }
+    }
+    Some(())
+}
+
+fn read_xref_stream(bytes: &[u8], at: usize, map: &mut HashMap<u32, Obj>, depth: usize) -> Option<()> {
+    let Obj::Stream { dict, data } = parse_object_at(bytes, at)? else {
+        return None;
+    };
+    if dict_name(&dict, "Type").as_deref() != Some("XRef") {
         return None;
     }
-    Some(Doc { objs: map })
+    let widths = match dict_get(&dict, "W") {
+        Some(Obj::Array(items)) if items.len() >= 3 => items,
+        _ => return None,
+    };
+    let mut width = [0usize; 3];
+    for (i, item) in widths.iter().take(3).enumerate() {
+        width[i] = match item {
+            Obj::Int(v) if *v >= 0 => *v as usize,
+            _ => return None,
+        };
+    }
+    let row_len = width[0] + width[1] + width[2];
+    if row_len == 0 {
+        return None;
+    }
+    let size = dict_int(&dict, "Size").unwrap_or(0).max(0) as u32;
+    let index = match dict_get(&dict, "Index") {
+        Some(Obj::Array(items)) => {
+            let mut pairs = Vec::new();
+            let mut nums = items.iter();
+            while let (Some(start), Some(count)) = (nums.next(), nums.next()) {
+                let start = match start {
+                    Obj::Int(v) if *v >= 0 => *v as u32,
+                    _ => return None,
+                };
+                let count = match count {
+                    Obj::Int(v) if *v >= 0 => *v as u32,
+                    _ => return None,
+                };
+                pairs.push((start, count));
+            }
+            pairs
+        }
+        _ => vec![(0, size)],
+    };
+    let mut cursor = 0usize;
+    for (start_id, count) in index {
+        for n in 0..count {
+            if cursor + row_len > data.len() {
+                return None;
+            }
+            let row = &data[cursor..cursor + row_len];
+            cursor += row_len;
+            let kind = if width[0] == 0 {
+                1
+            } else {
+                field_u64(row, 0, width[0])
+            };
+            let field2 = field_u64(row, width[0], width[1]);
+            let field3 = field_u64(row, width[0] + width[1], width[2]);
+            let id = start_id + n;
+            if map.contains_key(&id) {
+                continue;
+            }
+            match kind {
+                0 => {}
+                1 => {
+                    if let Some(obj) = parse_object_at(bytes, field2 as usize) {
+                        map.insert(id, obj);
+                    }
+                }
+                2 => {
+                    if let Some(obj) = object_in_stream(bytes, map, field2 as u32, field3 as usize) {
+                        map.insert(id, obj);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(prev) = dict_int(&dict, "Prev") {
+        read_xref(bytes, prev as usize, map, depth + 1);
+    }
+    Some(())
+}
+
+fn field_u64(row: &[u8], at: usize, width: usize) -> u64 {
+    let mut value = 0u64;
+    for byte in row.iter().skip(at).take(width) {
+        value = (value << 8) | u64::from(*byte);
+    }
+    value
+}
+
+fn object_in_stream(bytes: &[u8], map: &HashMap<u32, Obj>, stream_id: u32, index: usize) -> Option<Obj> {
+    let stream = match map.get(&stream_id) {
+        Some(obj) => obj.clone(),
+        None => parse_object_at(bytes, find_object_offset(bytes, stream_id)?)?,
+    };
+    let Obj::Stream { dict, data } = stream else {
+        return None;
+    };
+    if dict_name(&dict, "Type").as_deref() != Some("ObjStm") {
+        return None;
+    }
+    let count = dict_int(&dict, "N")? as usize;
+    let first = dict_int(&dict, "First")? as usize;
+    if index >= count || first > data.len() {
+        return None;
+    }
+    let mut header = Cursor { b: &data[..first], i: 0 };
+    let mut offsets = Vec::with_capacity(count);
+    for _ in 0..count {
+        let _id = header.int()?;
+        let offset = header.int()? as usize;
+        offsets.push(offset);
+    }
+    let start = first + *offsets.get(index)?;
+    if start >= data.len() {
+        return None;
+    }
+    let mut body = Cursor { b: data.as_slice(), i: start };
+    body.parse_value().ok()
+}
+
+fn find_object_offset(bytes: &[u8], id: u32) -> Option<usize> {
+    let needle = format!("{id} 0 obj");
+    let needle = needle.as_bytes();
+    let mut index = 0;
+    while index + needle.len() <= bytes.len() {
+        if bytes[index..].starts_with(needle) && (index == 0 || !bytes[index - 1].is_ascii_digit()) {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
 }
 
 fn scan_objects(bytes: &[u8]) -> Result<Doc> {
@@ -835,6 +994,21 @@ fn apply_op(
         }
         "M" => {
             canvas.set_miter_limit(n(stack)?);
+            Ok(())
+        }
+        "d" => {
+            let phase = n(stack)?;
+            let Some(Tok::Array(items)) = stack.pop() else {
+                return Err(language("E-pdf-content", "dash expects an array"));
+            };
+            let mut pattern = Vec::new();
+            for item in items {
+                match item {
+                    Tok::Num(value) => pattern.push(value.max(0.0)),
+                    _ => return Err(language("E-pdf-content", "dash array expects numbers")),
+                }
+            }
+            canvas.set_dash(pattern, phase);
             Ok(())
         }
         "rg" | "RG" => {
@@ -2313,5 +2487,94 @@ mod tests {
             Ok(_) => panic!("bad line cap was accepted"),
         };
         assert_eq!(err.code, "E-pdf-graphics");
+    }
+
+    #[test]
+    fn xref_stream_and_object_stream_paint_a_page() {
+        use std::io::Write;
+        let content = b"1 0 0 rg\n0 0 72 72 re\nf\n";
+        let catalog = b"<< /Type /Catalog /Pages 2 0 R >>";
+        let header = b"1 0 ";
+        let mut objstm_plain = header.to_vec();
+        let first = objstm_plain.len();
+        objstm_plain.extend_from_slice(catalog);
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&objstm_plain).unwrap();
+        let objstm = encoder.finish().unwrap();
+        let objects = [
+            stream_obj(
+                5,
+                &format!("/Type /ObjStm /N 1 /First {first} /Filter /FlateDecode"),
+                &objstm,
+            ),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", content),
+        ];
+        let mut body = b"%PDF-1.5\n".to_vec();
+        let mut offsets = [0u32; 7];
+        let ids = [5u32, 2, 3, 4];
+        for (id, obj) in ids.iter().zip(objects.iter()) {
+            offsets[*id as usize] = body.len() as u32;
+            body.extend_from_slice(obj);
+        }
+        let xref_at = body.len() as u32;
+        offsets[6] = xref_at;
+        let mut rows = Vec::new();
+        for id in 0..7 {
+            if id == 0 {
+                rows.extend_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            if id == 1 {
+                rows.extend_from_slice(&[2, 0, 5, 0]);
+                continue;
+            }
+            let off = offsets[id];
+            rows.extend_from_slice(&[1, (off >> 8) as u8, (off & 255) as u8, 0]);
+        }
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&rows).unwrap();
+        let xref = encoder.finish().unwrap();
+        body.extend(stream_obj(
+            6,
+            "/Type /XRef /Size 7 /W [1 2 1] /Root 1 0 R /Filter /FlateDecode",
+            &xref,
+        ));
+        body.extend(format!("startxref\n{xref_at}\n%%EOF\n").into_bytes());
+        let host = paint(&body, false).unwrap();
+        assert_eq!(host.raster.unwrap().pixel(20, 20), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn dash_leaves_a_gap_and_a_page_combines_paint() {
+        let dashed = b"4 w [10 10] 0 d 0 G 0 36 m 72 36 l S";
+        let host = paint(&page_with_content(dashed), true).unwrap();
+        let raster = host.raster.unwrap();
+        assert_eq!(raster.pixel(5, 35), [0, 0, 0, 255]);
+        assert_eq!(raster.pixel(15, 35), [255, 255, 255, 255]);
+        assert_eq!(raster.pixel(25, 35), [0, 0, 0, 255]);
+
+        let mut content = b"1 0 0 rg 0 0 20 20 re f\n0 G 2 w [8 8] 0 d 0 50 m 72 50 l S\nBT /F1 18 Tf 10 30 Td (Hi) Tj ET\n".to_vec();
+        let samples = [0, 180, 0];
+        let image = stream_obj(
+            5,
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+            &samples,
+        );
+        content.extend_from_slice(b"q 20 0 0 20 40 40 cm /Im Do Q\n");
+        let bytes = assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", &content),
+            image,
+        ]);
+        let host = paint(&bytes, true).unwrap();
+        let raster = host.raster.unwrap();
+        assert_eq!(raster.pixel(4, 68), [255, 0, 0, 255]);
+        assert_eq!(raster.pixel(4, 21), [0, 0, 0, 255]);
+        assert_eq!(raster.pixel(12, 21), [255, 255, 255, 255]);
+        assert_eq!(raster.pixel(50, 30), [0, 180, 0, 255]);
     }
 }
