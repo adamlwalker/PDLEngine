@@ -2087,6 +2087,7 @@ impl<'a> Cursor<'a> {
         let mut components = 0u8;
         let mut interpolate = false;
         let mut decode = None;
+        let mut filter: Option<String> = None;
         loop {
             self.skip_content();
             if self.i >= self.b.len() {
@@ -2112,13 +2113,8 @@ impl<'a> Cursor<'a> {
                     }
                 }
                 "D" | "Decode" => decode = Some(self.inline_numbers()?),
-                "F" | "Filter" | "DP" | "DecodeParms" => {
-                    self.skip_inline_value()?;
-                    return Err(unsupported(
-                        "E-pdf-filter",
-                        "inline image filters are not in this build",
-                    ));
-                }
+                "F" | "Filter" => filter = Some(self.inline_filter_name()?),
+                "DP" | "DecodeParms" => self.skip_inline_value()?,
                 _ => self.skip_inline_value()?,
             }
         }
@@ -2143,19 +2139,45 @@ impl<'a> Cursor<'a> {
         if components == 0 {
             return Err(language("E-pdf-image", "inline image color space is missing"));
         }
-        let expect = (width as usize)
-            .saturating_mul(height as usize)
-            .saturating_mul(components as usize);
-        if self.i + expect > self.b.len() {
-            return Err(language("E-pdf-image", "inline image sample count is short"));
-        }
-        let data = self.b[self.i..self.i + expect].to_vec();
-        self.i += expect;
-        self.skip_content();
-        if !self.starts(b"EI") {
-            return Err(language("E-pdf-image", "inline image is missing EI"));
-        }
-        self.i += 2;
+        let mut components = components;
+        let data = if let Some(filter) = filter {
+            let mut decoded = self.inline_filtered(&filter)?;
+            if filter == "DCTDecode" {
+                let (samples, _cmyk) = dct_samples(
+                    &decoded,
+                    width as u32,
+                    height as u32,
+                    components,
+                    crate::limits::DEFAULT_MAX_MEMORY,
+                )?;
+                decoded = samples;
+                if components == 4 {
+                    components = 3;
+                }
+            }
+            let expect = (width as usize)
+                .saturating_mul(height as usize)
+                .saturating_mul(components as usize);
+            if decoded.len() < expect {
+                return Err(language("E-pdf-image", "inline image sample count is short"));
+            }
+            decoded
+        } else {
+            let expect = (width as usize)
+                .saturating_mul(height as usize)
+                .saturating_mul(components as usize);
+            if self.i + expect > self.b.len() {
+                return Err(language("E-pdf-image", "inline image sample count is short"));
+            }
+            let data = self.b[self.i..self.i + expect].to_vec();
+            self.i += expect;
+            self.skip_content();
+            if !self.starts(b"EI") {
+                return Err(language("E-pdf-image", "inline image is missing EI"));
+            }
+            self.i += 2;
+            data
+        };
         Ok(InlineImage {
             width: width as u32,
             height: height as u32,
@@ -2165,6 +2187,45 @@ impl<'a> Cursor<'a> {
             interpolate,
             repaired_id,
         })
+    }
+
+    fn inline_filter_name(&mut self) -> Result<String> {
+        self.skip_content();
+        if self.i < self.b.len() && self.b[self.i] == b'/' {
+            self.i += 1;
+        }
+        let name = self.name();
+        let canonical = match name.as_str() {
+            "AHx" | "ASCIIHexDecode" => "ASCIIHexDecode",
+            "A85" | "ASCII85Decode" => "ASCII85Decode",
+            "Fl" | "FlateDecode" => "FlateDecode",
+            "RL" | "RunLengthDecode" => "RunLengthDecode",
+            "DCT" | "DCTDecode" => "DCTDecode",
+            other => other,
+        };
+        Ok(canonical.to_string())
+    }
+
+    fn inline_filtered(&mut self, filter: &str) -> Result<Vec<u8>> {
+        let start = self.i;
+        let bytes = &self.b[start..];
+        for index in 0..bytes.len().saturating_sub(1) {
+            if bytes.get(index..index + 2) != Some(b"EI") {
+                continue;
+            }
+            if index > 0 && !bytes[index - 1].is_ascii_whitespace() {
+                continue;
+            }
+            let mut raw = &bytes[..index];
+            if raw.last().is_some_and(|byte| byte.is_ascii_whitespace()) {
+                raw = &raw[..raw.len() - 1];
+            }
+            if let Ok(decoded) = apply_filter(filter, None, raw) {
+                self.i = start + index + 2;
+                return Ok(decoded);
+            }
+        }
+        Err(language("E-pdf-image", "inline image filter did not end at EI"))
     }
 
     fn inline_number(&mut self) -> Result<i64> {
@@ -3105,6 +3166,35 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, "E-pdf-stream");
+    }
+
+    #[test]
+    fn inline_filters_decode_hex_and_flate() {
+        use std::io::Write;
+        let samples = [255, 0, 0, 0, 0, 255];
+        let mut hex = String::new();
+        for byte in samples {
+            hex.push_str(&format!("{byte:02X}"));
+        }
+        hex.push('>');
+        let mut content = b"q 72 0 0 72 0 0 cm BI /W 1 /H 2 /CS /RGB /BPC 8 /F /AHx ID ".to_vec();
+        content.extend(hex.into_bytes());
+        content.extend_from_slice(b"\nEI Q");
+        let host = paint(&page_with_content(&content), true).unwrap();
+        let raster = host.raster.unwrap();
+        assert_eq!(raster.pixel(36, 0), [255, 0, 0, 255]);
+        assert_eq!(raster.pixel(36, 71), [0, 0, 255, 255]);
+
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&samples).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut content = b"q 72 0 0 72 0 0 cm BI /W 1 /H 2 /CS /RGB /BPC 8 /F /Fl ID ".to_vec();
+        content.extend_from_slice(&compressed);
+        content.extend_from_slice(b"\nEI Q");
+        let host = paint(&page_with_content(&content), true).unwrap();
+        let raster = host.raster.unwrap();
+        assert_eq!(raster.pixel(36, 0), [255, 0, 0, 255]);
+        assert_eq!(raster.pixel(36, 71), [0, 0, 255, 255]);
     }
 
     #[test]
