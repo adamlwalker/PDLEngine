@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "postscribe"
-version = "0.1.42"
+version = "0.1.43"
 dependencies = [
  "flate2",
  "jpeg-decoder",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "postscribe-cli"
-version = "0.1.42"
+version = "0.1.43"
 dependencies = [
  "postscribe",
 ]

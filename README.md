@@ -151,20 +151,18 @@ Apache License 2.0. See `LICENSE` and `NOTICE`.
 
 ## Publishing
 
-The package homepage is <https://github.com/adamlwalker/PDLEngine>. The crates.io token stays in the local Cargo credentials file and is not part of this tree.
-
-crates.io requires a verified email address on the publishing account before the first upload. After that account is verified, publish the library and then the command:
-
-```sh
-cargo publish -p postscribe
-cargo publish -p postscribe-cli
-```
-
-Install once those versions are on crates.io:
+`postscribe` 0.1.42 and `postscribe-cli` 0.1.42 are on crates.io. The package homepage is <https://github.com/adamlwalker/PDLEngine>. The crates.io token stays in the local Cargo credentials file and is not part of this tree.
 
 ```sh
 cargo add postscribe
 cargo install postscribe-cli
+```
+
+Later versions publish the library first, then the command:
+
+```sh
+cargo publish -p postscribe
+cargo publish -p postscribe-cli
 ```
 
 The embedder API is [`Engine`](https://docs.rs/postscribe), the job types, [`Error`](https://docs.rs/postscribe), [`Warning`](https://docs.rs/postscribe), and the parameter types those methods use. Public types implement `Debug`. Debug output redacts passwords and MCP tokens. `Error` implements `std::error::Error`. The crate forbids unsafe code and denies missing documentation. This build does not implement Serde. Front ends stay private to the crate. From a clean commit, check the package before uploading:
