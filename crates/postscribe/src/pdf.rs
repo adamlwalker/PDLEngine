@@ -241,20 +241,218 @@ fn find_endstream(bytes: &[u8]) -> Option<usize> {
 }
 
 fn decode_stream(dict: &[(String, Obj)], data: &[u8]) -> Result<Vec<u8>> {
-    let filter = dict_name(dict, "Filter");
-    match filter.as_deref() {
-        Some("FlateDecode") => {
-            let mut z = ZlibDecoder::new(data);
-            let mut out = Vec::new();
-            z.read_to_end(&mut out).map_err(|_| language("E-pdf-stream", "flate decode failed"))?;
-            Ok(out)
-        }
-        // DCTDecode is a JPEG byte stream. The image painter decodes it.
-        Some("DCTDecode") => Ok(data.to_vec()),
-        Some("ASCIIHexDecode") => ascii_hex_decode(data),
-        Some(other) => Err(unsupported("E-pdf-filter", format!("filter {other} is not in this build"))),
-        None => Ok(data.to_vec()),
+    let filters = stream_filters(dict)?;
+    let mut current = data.to_vec();
+    for (name, parms) in filters {
+        current = apply_filter(&name, parms.as_deref(), &current)?;
     }
+    Ok(current)
+}
+
+fn stream_filters(dict: &[(String, Obj)]) -> Result<Vec<(String, Option<Vec<(String, Obj)>>)>> {
+    let names = match dict_get(dict, "Filter") {
+        None => return Ok(Vec::new()),
+        Some(Obj::Name(name)) => vec![name.clone()],
+        Some(Obj::Array(items)) => {
+            let mut names = Vec::new();
+            for item in items {
+                match item {
+                    Obj::Name(name) => names.push(name.clone()),
+                    _ => {
+                        return Err(language(
+                            "E-pdf-filter",
+                            "a filter in the array is not a name",
+                        ))
+                    }
+                }
+            }
+            names
+        }
+        _ => return Err(language("E-pdf-filter", "Filter is not a name or an array")),
+    };
+    let mut parms = match dict_get(dict, "DecodeParms") {
+        None | Some(Obj::Null) => vec![None; names.len()],
+        Some(Obj::Dict(entries)) => vec![Some(entries.clone()); names.len().max(1)],
+        Some(Obj::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                Obj::Dict(entries) => Some(entries.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        _ => vec![None; names.len()],
+    };
+    parms.resize(names.len(), None);
+    Ok(names.into_iter().zip(parms).collect())
+}
+
+fn apply_filter(name: &str, parms: Option<&[(String, Obj)]>, data: &[u8]) -> Result<Vec<u8>> {
+    match name {
+        "FlateDecode" => {
+            let mut decoder = ZlibDecoder::new(data);
+            let mut inflated = Vec::new();
+            decoder
+                .read_to_end(&mut inflated)
+                .map_err(|_| language("E-pdf-stream", "flate decode failed"))?;
+            undo_predictor(&inflated, parms)
+        }
+        "DCTDecode" => Ok(data.to_vec()),
+        "ASCIIHexDecode" => ascii_hex_decode(data),
+        "ASCII85Decode" => ascii85_decode(data),
+        other => Err(unsupported(
+            "E-pdf-filter",
+            format!("filter {other} is not in this build"),
+        )),
+    }
+}
+
+fn undo_predictor(data: &[u8], parms: Option<&[(String, Obj)]>) -> Result<Vec<u8>> {
+    let Some(parms) = parms else {
+        return Ok(data.to_vec());
+    };
+    let predictor = dict_int(parms, "Predictor").unwrap_or(1);
+    if predictor <= 1 {
+        return Ok(data.to_vec());
+    }
+    let columns = dict_int(parms, "Columns").unwrap_or(1).max(1) as usize;
+    let colors = dict_int(parms, "Colors").unwrap_or(1).max(1) as usize;
+    let bits = dict_int(parms, "BitsPerComponent").unwrap_or(8);
+    if bits != 8 {
+        return Err(unsupported(
+            "E-pdf-filter",
+            format!("{bits}-bit predictors are not in this build"),
+        ));
+    }
+    let row = columns.saturating_mul(colors);
+    if row == 0 {
+        return Err(language("E-pdf-stream", "predictor row is empty"));
+    }
+    if predictor == 2 {
+        return Ok(tiff_unpredict(data, row, colors));
+    }
+    if (10..=15).contains(&predictor) {
+        return png_unpredict(data, row, colors);
+    }
+    Err(unsupported(
+        "E-pdf-filter",
+        format!("predictor {predictor} is not in this build"),
+    ))
+}
+
+fn tiff_unpredict(data: &[u8], row: usize, samples: usize) -> Vec<u8> {
+    let mut out = data.to_vec();
+    if samples == 0 || row == 0 {
+        return out;
+    }
+    for row_bytes in out.chunks_mut(row) {
+        for i in samples..row_bytes.len() {
+            row_bytes[i] = row_bytes[i].wrapping_add(row_bytes[i - samples]);
+        }
+    }
+    out
+}
+
+fn png_unpredict(data: &[u8], row: usize, bpp: usize) -> Result<Vec<u8>> {
+    let stride = row + 1;
+    if data.is_empty() || data.len() % stride != 0 {
+        return Err(language("E-pdf-stream", "predictor row length is wrong"));
+    }
+    let mut out = Vec::with_capacity(data.len() - data.len() / stride);
+    let mut prior = vec![0u8; row];
+    for chunk in data.chunks(stride) {
+        let filter = chunk[0];
+        let src = &chunk[1..];
+        let mut current = vec![0u8; row];
+        for i in 0..row {
+            let left = if i >= bpp { current[i - bpp] } else { 0 };
+            let up = prior[i];
+            let up_left = if i >= bpp { prior[i - bpp] } else { 0 };
+            let value = match filter {
+                0 => src[i],
+                1 => src[i].wrapping_add(left),
+                2 => src[i].wrapping_add(up),
+                3 => src[i].wrapping_add(((u16::from(left) + u16::from(up)) / 2) as u8),
+                4 => src[i].wrapping_add(paeth(left, up, up_left)),
+                _ => return Err(language("E-pdf-stream", "PNG predictor byte is bad")),
+            };
+            current[i] = value;
+        }
+        out.extend_from_slice(&current);
+        prior = current;
+    }
+    Ok(out)
+}
+
+fn paeth(left: u8, up: u8, up_left: u8) -> u8 {
+    let left = i16::from(left);
+    let up = i16::from(up);
+    let up_left = i16::from(up_left);
+    let estimate = left + up - up_left;
+    let dl = (estimate - left).abs();
+    let du = (estimate - up).abs();
+    let dul = (estimate - up_left).abs();
+    if dl <= du && dl <= dul {
+        left as u8
+    } else if du <= dul {
+        up as u8
+    } else {
+        up_left as u8
+    }
+}
+
+fn ascii85_decode(data: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut group = [0u32; 5];
+    let mut count = 0usize;
+    let mut i = 0;
+    while i < data.len() {
+        let byte = data[i];
+        i += 1;
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte == b'~' {
+            if data.get(i) != Some(&b'>') {
+                return Err(language("E-pdf-stream", "ASCII85 is missing >"));
+            }
+            if count > 0 {
+                emit_ascii85(&mut out, &group, count)?;
+            }
+            return Ok(out);
+        }
+        if byte == b'z' && count == 0 {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            continue;
+        }
+        if !(b'!'..=b'u').contains(&byte) {
+            return Err(language("E-pdf-stream", "ASCII85 has a bad character"));
+        }
+        group[count] = u32::from(byte - b'!');
+        count += 1;
+        if count == 5 {
+            emit_ascii85(&mut out, &group, 5)?;
+            count = 0;
+        }
+    }
+    Err(language("E-pdf-stream", "ASCII85 is missing ~>"))
+}
+
+fn emit_ascii85(out: &mut Vec<u8>, group: &[u32; 5], count: usize) -> Result<()> {
+    if count < 2 {
+        return Err(language("E-pdf-stream", "ASCII85 group is too short"));
+    }
+    let mut value = 0u32;
+    for i in 0..5 {
+        let digit = if i < count { group[i] } else { 84 };
+        value = value
+            .checked_mul(85)
+            .and_then(|v| v.checked_add(digit))
+            .ok_or_else(|| language("E-pdf-stream", "ASCII85 group overflows"))?;
+    }
+    let bytes = value.to_be_bytes();
+    let take = if count == 5 { 4 } else { count - 1 };
+    out.extend_from_slice(&bytes[..take]);
+    Ok(())
 }
 
 fn page_list(doc: &Doc) -> Result<Vec<Page>> {
@@ -1881,6 +2079,91 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, "E-pdf-stream");
+    }
+
+    #[test]
+    fn png_predictor_and_ascii85_restore_bytes() {
+        let predicted = png_unpredict(&[1, 10, 5, 2, 1, 2], 2, 1).unwrap();
+        assert_eq!(predicted, [10, 15, 11, 17]);
+        let plain = b"1 0 0 rg\n0 0 72 72 re\nf\n";
+        let encoded = ascii85_encode(plain);
+        let back = decode_stream(
+            &[("Filter".into(), Obj::Name("ASCII85Decode".into()))],
+            &encoded,
+        )
+        .unwrap();
+        assert_eq!(back, plain);
+    }
+
+    #[test]
+    fn flate_predictor_image_paints_left_to_right() {
+        use std::io::Write;
+        let raw = png_predict_none(&[255, 0, 0, 0, 0, 255]);
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&raw).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let image = stream_obj(
+            5,
+            "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Columns 2 /Colors 3 /BitsPerComponent 8 >>",
+            &compressed,
+        );
+        let bytes = assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", b"q 72 0 0 72 0 0 cm /Im Do Q"),
+            image,
+        ]);
+        let host = paint(&bytes, true).unwrap();
+        let raster = host.raster.unwrap();
+        assert_eq!(raster.pixel(8, 36), [255, 0, 0, 255]);
+        assert_eq!(raster.pixel(60, 36), [0, 0, 255, 255]);
+    }
+
+    fn png_predict_none(samples: &[u8]) -> Vec<u8> {
+        let mut out = vec![0];
+        out.extend_from_slice(samples);
+        out
+    }
+
+    fn ascii85_encode(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut index = 0;
+        while index + 4 <= data.len() {
+            let value = u32::from_be_bytes([
+                data[index],
+                data[index + 1],
+                data[index + 2],
+                data[index + 3],
+            ]);
+            if value == 0 {
+                out.push(b'z');
+            } else {
+                let mut chars = [0u8; 5];
+                let mut rest = value;
+                for slot in (0..5).rev() {
+                    chars[slot] = (rest % 85) as u8 + b'!';
+                    rest /= 85;
+                }
+                out.extend_from_slice(&chars);
+            }
+            index += 4;
+        }
+        if index < data.len() {
+            let mut block = [0u8; 4];
+            let extra = data.len() - index;
+            block[..extra].copy_from_slice(&data[index..]);
+            let value = u32::from_be_bytes(block);
+            let mut chars = [0u8; 5];
+            let mut rest = value;
+            for slot in (0..5).rev() {
+                chars[slot] = (rest % 85) as u8 + b'!';
+                rest /= 85;
+            }
+            out.extend_from_slice(&chars[..extra + 1]);
+        }
+        out.extend_from_slice(b"~>");
+        out
     }
 
     fn form_pdf(form_dict: &str, form_content: &[u8]) -> Vec<u8> {
