@@ -389,7 +389,7 @@ fn paint_content(data: &[u8], canvas: &mut Canvas) -> Result<()> {
 }
 
 fn paint_stream(data: &[u8], canvas: &mut Canvas, ctx: &mut PaintCtx<'_>) -> Result<()> {
-    let tokens = tokenize(data)?;
+    let tokens = tokenize(data, ctx.repair)?;
     let mut stack: Vec<Tok> = Vec::new();
     let mut text = TextPos { x: 0.0, y: 0.0, line_x: 0.0, line_y: 0.0, size: 12.0 };
     let mut i = 0;
@@ -398,6 +398,30 @@ fn paint_stream(data: &[u8], canvas: &mut Canvas, ctx: &mut PaintCtx<'_>) -> Res
             Tok::Num(_) | Tok::Name(_) | Tok::Str(_) | Tok::Array(_) => stack.push(tokens[i].clone()),
             Tok::Op(op) => {
                 apply_op(op, &mut stack, canvas, &mut text, ctx)?;
+            }
+            Tok::Image(image) => {
+                let image = image.clone();
+                if image.repaired_id {
+                    ctx.warnings.push(Warning::new(
+                        "W-pdf-inline",
+                        "ID was not followed by whitespace",
+                    ));
+                }
+                crate::limits::check_raster_bytes(
+                    image.width,
+                    image.height,
+                    image.components as u32,
+                    ctx.memory_cap,
+                )?;
+                paint_device_image(
+                    image.width,
+                    image.height,
+                    image.components,
+                    image.data,
+                    image.decode.as_deref(),
+                    image.interpolate,
+                    canvas,
+                )?;
             }
         }
         i += 1;
@@ -412,9 +436,21 @@ enum Tok {
     Str(Vec<u8>),
     Array(Vec<Tok>),
     Op(String),
+    Image(InlineImage),
 }
 
-fn tokenize(data: &[u8]) -> Result<Vec<Tok>> {
+#[derive(Clone)]
+struct InlineImage {
+    width: u32,
+    height: u32,
+    components: u8,
+    data: Vec<u8>,
+    decode: Option<Vec<f64>>,
+    interpolate: bool,
+    repaired_id: bool,
+}
+
+fn tokenize(data: &[u8], repair: bool) -> Result<Vec<Tok>> {
     let mut c = Cursor { b: data, i: 0 };
     let mut out = Vec::new();
     loop {
@@ -460,7 +496,12 @@ fn tokenize(data: &[u8]) -> Result<Vec<Tok>> {
                 out.push(Tok::Op(c.name()));
             }
         } else {
-            out.push(Tok::Op(c.name()));
+            let op = c.name();
+            if op == "BI" {
+                out.push(Tok::Image(c.inline_image(repair)?));
+            } else {
+                out.push(Tok::Op(op));
+            }
         }
     }
     Ok(out)
@@ -852,22 +893,43 @@ fn paint_image_xobject(
     if data.len() < expect {
         return Err(language("E-pdf-image", "image sample count is short"));
     }
-    let mut samples = data[..expect].to_vec();
-    if let Some(decode) = decode_array(dict, components as usize) {
-        apply_decode(&mut samples, components as usize, &decode);
-    }
-    let (components, samples) = if components == 4 {
-        (3, cmyk_to_rgb(&samples))
-    } else {
-        (components, samples)
-    };
+    let samples = data[..expect].to_vec();
     if dict_get(dict, "SMask").is_some() || dict_get(dict, "Mask").is_some() {
         ctx.warnings.push(Warning::new(
             "W-pdf-image-mask",
             "the image mask was not applied",
         ));
     }
-    // Sample row 0 is the top of the image. `Do` maps that row to the top of the unit square.
+    let decode = decode_array(dict, components as usize);
+    let interpolate = dict_bool(dict, "Interpolate").unwrap_or(false);
+    paint_device_image(
+        width,
+        height,
+        components,
+        samples,
+        decode.as_deref(),
+        interpolate,
+        canvas,
+    )
+}
+
+fn paint_device_image(
+    width: u32,
+    height: u32,
+    mut components: u8,
+    mut samples: Vec<u8>,
+    decode: Option<&[f64]>,
+    interpolate: bool,
+    canvas: &mut Canvas,
+) -> Result<()> {
+    if let Some(decode) = decode {
+        apply_decode(&mut samples, components as usize, decode);
+    }
+    if components == 4 {
+        samples = cmyk_to_rgb(&samples);
+        components = 3;
+    }
+    // Sample row 0 is the top of the image. The unit square maps that row to the top.
     let image_to_user = Matrix {
         a: 1.0 / width as f64,
         b: 0.0,
@@ -876,7 +938,6 @@ fn paint_image_xobject(
         e: 0.0,
         f: 1.0,
     };
-    let interpolate = dict_bool(dict, "Interpolate").unwrap_or(false);
     canvas.fill_image(width, height, components, samples, image_to_user, interpolate)
 }
 
@@ -1029,6 +1090,185 @@ impl<'a> Cursor<'a> {
             self.i += 1;
         }
         String::from_utf8_lossy(&self.b[start..self.i]).into_owned()
+    }
+
+    fn at_inline_id(&self, repair: bool) -> bool {
+        if !self.starts(b"ID") {
+            return false;
+        }
+        match self.b.get(self.i + 2) {
+            Some(c) if c.is_ascii_whitespace() => true,
+            None => true,
+            // Repair accepts `ID` jammed against the samples.
+            _ => repair,
+        }
+    }
+
+    fn inline_image(&mut self, repair: bool) -> Result<InlineImage> {
+        let mut width = 0i64;
+        let mut height = 0i64;
+        let mut bpc = 8i64;
+        let mut components = 0u8;
+        let mut interpolate = false;
+        let mut decode = None;
+        loop {
+            self.skip_content();
+            if self.i >= self.b.len() {
+                return Err(language("E-pdf-image", "inline image ended before ID"));
+            }
+            if self.at_inline_id(repair) {
+                break;
+            }
+            if self.b[self.i] != b'/' {
+                return Err(language("E-pdf-image", "inline image key is not a name"));
+            }
+            self.i += 1;
+            let key = self.name();
+            match key.as_str() {
+                "W" | "Width" => width = self.inline_number()?,
+                "H" | "Height" => height = self.inline_number()?,
+                "BPC" | "BitsPerComponent" => bpc = self.inline_number()?,
+                "CS" | "ColorSpace" => components = self.inline_components()?,
+                "I" | "Interpolate" => interpolate = self.inline_bool()?,
+                "IM" | "ImageMask" => {
+                    if self.inline_bool()? {
+                        return Err(unsupported("E-pdf-image", "image masks are not in this build"));
+                    }
+                }
+                "D" | "Decode" => decode = Some(self.inline_numbers()?),
+                "F" | "Filter" | "DP" | "DecodeParms" => {
+                    self.skip_inline_value()?;
+                    return Err(unsupported(
+                        "E-pdf-filter",
+                        "inline image filters are not in this build",
+                    ));
+                }
+                _ => self.skip_inline_value()?,
+            }
+        }
+        self.i += 2;
+        let repaired_id = if self.i < self.b.len() && self.b[self.i].is_ascii_whitespace() {
+            self.i += 1;
+            false
+        } else if repair {
+            true
+        } else {
+            return Err(language("E-pdf-image", "ID must be followed by whitespace"));
+        };
+        if width <= 0 || height <= 0 || width > u32::MAX as i64 || height > u32::MAX as i64 {
+            return Err(language("E-pdf-image", "image width or height is missing"));
+        }
+        if bpc != 8 {
+            return Err(unsupported(
+                "E-pdf-image",
+                format!("{bpc}-bit images are not in this build"),
+            ));
+        }
+        if components == 0 {
+            return Err(language("E-pdf-image", "inline image color space is missing"));
+        }
+        let expect = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(components as usize);
+        if self.i + expect > self.b.len() {
+            return Err(language("E-pdf-image", "inline image sample count is short"));
+        }
+        let data = self.b[self.i..self.i + expect].to_vec();
+        self.i += expect;
+        self.skip_content();
+        if !self.starts(b"EI") {
+            return Err(language("E-pdf-image", "inline image is missing EI"));
+        }
+        self.i += 2;
+        Ok(InlineImage {
+            width: width as u32,
+            height: height as u32,
+            components,
+            data,
+            decode,
+            interpolate,
+            repaired_id,
+        })
+    }
+
+    fn inline_number(&mut self) -> Result<i64> {
+        self.number()?
+            .map(|v| v as i64)
+            .ok_or_else(|| language("E-pdf-image", "inline image value is not a number"))
+    }
+
+    fn inline_bool(&mut self) -> Result<bool> {
+        self.skip_content();
+        let word = self.name();
+        match word.as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(language("E-pdf-image", "inline image value is not a boolean")),
+        }
+    }
+
+    fn inline_components(&mut self) -> Result<u8> {
+        self.skip_content();
+        if self.i >= self.b.len() || self.b[self.i] != b'/' {
+            return Err(language("E-pdf-image", "inline image color space is missing"));
+        }
+        self.i += 1;
+        match self.name().as_str() {
+            "G" | "DeviceGray" => Ok(1),
+            "RGB" | "DeviceRGB" => Ok(3),
+            "CMYK" | "DeviceCMYK" => Ok(4),
+            other => Err(unsupported(
+                "E-pdf-colorspace",
+                format!("color space {other} is not in this build"),
+            )),
+        }
+    }
+
+    fn inline_numbers(&mut self) -> Result<Vec<f64>> {
+        self.skip_content();
+        if self.i >= self.b.len() || self.b[self.i] != b'[' {
+            return Err(language("E-pdf-image", "decode array is missing"));
+        }
+        self.i += 1;
+        let mut out = Vec::new();
+        loop {
+            self.skip_content();
+            if self.i >= self.b.len() {
+                return Err(language("E-pdf-syntax", "unclosed array"));
+            }
+            if self.b[self.i] == b']' {
+                self.i += 1;
+                break;
+            }
+            let Some(n) = self.number()? else {
+                return Err(language("E-pdf-image", "decode entry is not a number"));
+            };
+            out.push(n);
+        }
+        Ok(out)
+    }
+
+    fn skip_inline_value(&mut self) -> Result<()> {
+        self.skip_content();
+        if self.i >= self.b.len() {
+            return Err(language("E-pdf-image", "inline image value is missing"));
+        }
+        let b = self.b[self.i];
+        if b == b'/' {
+            self.i += 1;
+            let _ = self.name();
+            return Ok(());
+        }
+        if b == b'[' {
+            let _ = self.inline_numbers()?;
+            return Ok(());
+        }
+        if b == b'+' || b == b'-' || b == b'.' || b.is_ascii_digit() {
+            self.number()?;
+            return Ok(());
+        }
+        let _ = self.name();
+        Ok(())
     }
 
     fn string(&mut self) -> Result<Vec<u8>> {
@@ -1446,5 +1686,46 @@ mod tests {
             Ok(_) => panic!("form loop ran away"),
         };
         assert_eq!(err.code, "E-pdf-loop");
+    }
+
+    fn page_with_content(content: &[u8]) -> Vec<u8> {
+        assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", content),
+        ])
+    }
+
+    #[test]
+    fn inline_image_abbreviations_place_the_first_row_on_top() {
+        let mut content = b"q 72 0 0 72 0 0 cm BI /W 1 /H 2 /CS /RGB /BPC 8 ID ".to_vec();
+        content.extend_from_slice(&[255, 0, 0, 0, 0, 255]);
+        content.extend_from_slice(b"\nEI Q");
+        let host = paint(&page_with_content(&content), true).unwrap();
+        let raster = host.raster.unwrap();
+        assert_eq!(raster.pixel(36, 0), [255, 0, 0, 255]);
+        assert_eq!(raster.pixel(36, 71), [0, 0, 255, 255]);
+
+        let mut gray = b"q 72 0 0 72 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 /D [1 0] ID ".to_vec();
+        gray.push(0);
+        gray.extend_from_slice(b"\nEI Q");
+        let host = paint(&page_with_content(&gray), true).unwrap();
+        assert_eq!(host.raster.unwrap().pixel(8, 8), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn inline_image_without_space_after_id_follows_repair() {
+        let mut content = b"q 72 0 0 72 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID".to_vec();
+        content.extend_from_slice(&[255, 0, 0]);
+        content.extend_from_slice(b" EI Q");
+        let err = match paint(&page_with_content(&content), false) {
+            Err(err) => err,
+            Ok(_) => panic!("missing ID whitespace was accepted"),
+        };
+        assert_eq!(err.code, "E-pdf-image");
+        let host = paint(&page_with_content(&content), true).unwrap();
+        assert_eq!(host.raster.unwrap().pixel(4, 4), [255, 0, 0, 255]);
+        assert!(host.warnings.iter().any(|w| w.code == "W-pdf-inline"));
     }
 }
