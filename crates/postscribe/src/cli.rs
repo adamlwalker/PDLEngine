@@ -286,6 +286,7 @@ fn parse(args: &[String]) -> crate::error::Result<Parsed> {
     Ok(parsed)
 }
 
+/// Command summary. The README Usage section must list the same flags and subcommands.
 pub fn help_text() -> String {
     let mut sinks = SINKS.join(", ");
     if sinks.is_empty() {
@@ -322,6 +323,17 @@ Options:
   --strict                   Reject repairs
   --fixed-media              Job media wins over the document page size
   --fit-page                 Scale the page uniformly onto the job media
+  --input PATH               Another input. Repeatable. - reads standard input
+  --max-memory BYTES         Memory cap for rasters and decodes. Default 268435456
+  --max-time SECONDS         Stored. This build does not enforce it
+  --repair                   Allow repairs. This is the default
+  --halt-on-error            Stop the job on the first error
+  --halt-on-warning          Exit 6 when the job issued a warning
+
+postscribe mcp list-servers
+postscribe mcp list-tools SERVER
+postscribe mcp call SERVER TOOL --json ARGS
+The MCP server list is POSTSCRIBE_MCP_CONFIG. HTTP MCP returns E-mcp-http.
 
 Feature groups: {groups}
 Specification: {SPEC_REVISION}
