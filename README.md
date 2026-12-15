@@ -151,7 +151,16 @@ Apache License 2.0. See `LICENSE` and `NOTICE`.
 
 ## Publishing
 
-The library and the command are published from this repository. The package homepage is <https://github.com/adamlwalker/PDLEngine>. The crates.io token stays in the local Cargo credentials file and is not part of this tree.
+The package homepage is <https://github.com/adamlwalker/PDLEngine>. The crates.io token stays in the local Cargo credentials file and is not part of this tree.
+
+crates.io requires a verified email address on the publishing account before the first upload. After that account is verified, publish the library and then the command:
+
+```sh
+cargo publish -p postscribe
+cargo publish -p postscribe-cli
+```
+
+Install once those versions are on crates.io:
 
 ```sh
 cargo add postscribe
