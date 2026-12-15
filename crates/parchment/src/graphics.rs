@@ -497,6 +497,11 @@ impl Canvas {
         Ok(())
     }
 
+    pub fn erase_page(&mut self) {
+        self.ops.clear();
+        self.marked = false;
+    }
+
     pub fn rasterize(&self, band_height: u32) -> Result<Raster> {
         if self.used_transparency || band_height == 0 || band_height >= self.height {
             return self.rasterize_rows(0, self.height);

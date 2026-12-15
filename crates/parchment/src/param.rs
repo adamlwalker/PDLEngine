@@ -271,6 +271,10 @@ impl Store {
         builtin(name).ok_or_else(|| usage("E-param-unset", format!("parameter `{name}` is unset")))
     }
 
+    pub fn contains(&self, name: &str) -> bool {
+        self.values.contains_key(name)
+    }
+
     pub fn get_optional(&self, name: &str) -> Option<Value> {
         self.values
             .get(name)

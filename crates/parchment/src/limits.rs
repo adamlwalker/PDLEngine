@@ -26,3 +26,19 @@ pub const PDF_NODE_VISIT_CAP: usize = 1_000_000;
 pub fn page_edge_points() -> f64 {
     MAX_PAGE_EDGE_INCHES * 72.0
 }
+
+/// Refuse an image or page buffer before allocating it.
+pub fn check_raster_bytes(width: u32, height: u32, channels: u32, cap: u64) -> crate::error::Result<()> {
+    let bytes = (width as u64)
+        .checked_mul(height as u64)
+        .and_then(|n| n.checked_mul(channels as u64))
+        .ok_or_else(|| crate::error::limit("E-image-size", "pixel count overflow"))?;
+    if bytes > cap {
+        Err(crate::error::limit(
+            "E-image-size",
+            format!("image {width} by {height} exceeds the memory cap"),
+        ))
+    } else {
+        Ok(())
+    }
+}

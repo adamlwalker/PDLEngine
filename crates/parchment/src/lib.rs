@@ -13,7 +13,10 @@ macro_rules! covers {
     }};
 }
 
+pub mod cli;
 pub mod color;
+pub mod detect;
+pub mod engine;
 pub mod error;
 pub mod geometry;
 pub mod graphics;
@@ -21,9 +24,14 @@ pub mod limits;
 pub mod matrix;
 pub mod output_name;
 pub mod param;
+pub mod pdf;
+pub mod ps;
 pub mod sandbox;
 pub mod sink;
+pub mod text;
 pub mod warning;
+
+pub use engine::{CancelToken, Engine, EngineBuilder, Input, JobDesc, JobReport, OutputDest};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SPEC_REVISION: &str = "parchment-srs-1";

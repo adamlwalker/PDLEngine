@@ -1,3 +1,3 @@
 fn main() {
-    println!("parchment {}", parchment::VERSION);
+    std::process::exit(parchment::cli::run_process());
 }

@@ -9,9 +9,30 @@ The language is Rust. The library is the source of behavior. The command-line pr
 ```sh
 cargo test
 cargo run -p parchment-cli -- --help
+cargo run -p parchment-cli -- --media-size 72,72 --set graphics-antialias=1 --output out.png page.ps
 ```
 
 The first hosts are 64-bit Linux, macOS, and Windows. Rendering uses IEEE-754 binary64. That choice is recorded in `spec-pins.toml`.
+
+## What this tree paints
+
+The library is the source of behavior. A job is a parameter map, a sandbox policy, and one or more inputs. Front ends paint through one graphics model. Sinks consume the raster.
+
+Working now:
+
+- Job parameters, paper sizes, page lists, and output templates
+- Default-deny sandbox for file, process, and network entry points
+- Path fills, strokes, clips, and images at pixel centers, including banded opaque pages
+- PNG, PNM, raw, and BMP output
+- A PostScript subset: paths, color, text, control, and sandboxed file operators
+- A PDF subset: classic xref, Flate streams, and path painting
+- Plain text and PNG input
+- PCL 5 text, plus detection for PJL `ENTER LANGUAGE`
+- The `parchment` command, including help, version, and exit classes
+
+JPEG, TIFF, XPS, and PCL XL are recognized and refused with `unsupported` until their decoders land. ICC profiles, a full font set, vector writers, a native window, and the MCP client are not in this build yet. Encrypted PDF returns `E-pdf-encrypt`.
+
+The command-line PNG sink defaults `graphics-antialias` to 4. Pass `--set graphics-antialias=1` when a test needs exact pixels. The library default is 1.
 
 ## Version numbers
 
