@@ -299,12 +299,9 @@ mod tests {
         policy.read.push(Grant::parse(&allowed.to_string_lossy()).unwrap());
         assert!(policy.check_read(&allowed).is_ok());
         assert_eq!(policy.check_read(&secret).unwrap_err().code, "E-sandbox-read");
-        let mut dir_grant = allowed.to_string_lossy().into_owned();
-        // A sibling is not inside a directory grant on `in`.
         let parent = Grant::parse(&format!("{}/", dir.to_string_lossy())).unwrap();
         policy.read.push(parent);
         assert!(policy.check_read(&secret).is_ok());
-        let _ = dir_grant;
         let _ = fs::remove_dir_all(&dir);
     }
 

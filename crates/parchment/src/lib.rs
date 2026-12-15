@@ -13,9 +13,12 @@ macro_rules! covers {
     }};
 }
 
+pub mod color;
 pub mod error;
 pub mod geometry;
+pub mod graphics;
 pub mod limits;
+pub mod matrix;
 pub mod output_name;
 pub mod param;
 pub mod sandbox;
