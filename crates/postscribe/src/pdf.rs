@@ -878,15 +878,8 @@ fn paint_stream(data: &[u8], canvas: &mut Canvas, ctx: &mut PaintCtx<'_>) -> Res
                     image.components as u32,
                     ctx.memory_cap,
                 )?;
-                paint_device_image(
-                    image.width,
-                    image.height,
-                    image.components,
-                    image.data,
-                    image.decode.as_deref(),
-                    image.interpolate,
-                    canvas,
-                )?;
+                let rgba = samples_to_rgba(&image.data, image.components, image.decode.as_deref());
+                place_image(image.width, image.height, 4, rgba, image.interpolate, canvas)?;
             }
         }
         i += 1;
@@ -1668,7 +1661,7 @@ fn paint_image_xobject(
     ctx: &mut PaintCtx<'_>,
 ) -> Result<()> {
     if dict_bool(dict, "ImageMask").unwrap_or(false) {
-        return Err(unsupported("E-pdf-image", "image masks are not in this build"));
+        return paint_stencil_mask(dict, data, canvas);
     }
     let width = dict_int(dict, "Width").unwrap_or(0);
     let height = dict_int(dict, "Height").unwrap_or(0);
@@ -1718,23 +1711,153 @@ fn paint_image_xobject(
         }
         data[..expect].to_vec()
     };
-    if dict_get(dict, "SMask").is_some() || dict_get(dict, "Mask").is_some() {
+    let decode = decode_array(dict, components as usize);
+    let interpolate = dict_bool(dict, "Interpolate").unwrap_or(false);
+    let mut rgba = samples_to_rgba(&samples, components, decode.as_deref());
+    if let Some(key) = color_key(dict) {
+        apply_color_key(&mut rgba, components, &key);
+    } else if let Some(mask) = explicit_mask_alpha(dict, ctx, width, height) {
+        for (pixel, alpha) in rgba.chunks_exact_mut(4).zip(mask) {
+            pixel[3] = alpha;
+        }
+    } else if dict_get(dict, "SMask").is_some() || dict_get(dict, "Mask").is_some() {
         ctx.warnings.push(Warning::new(
             "W-pdf-image-mask",
             "the image mask was not applied",
         ));
     }
-    let decode = decode_array(dict, components as usize);
+    place_image(width, height, 4, rgba, interpolate, canvas)
+}
+
+fn paint_stencil_mask(dict: &[(String, Obj)], data: &[u8], canvas: &mut Canvas) -> Result<()> {
+    let width = dict_int(dict, "Width").unwrap_or(0);
+    let height = dict_int(dict, "Height").unwrap_or(0);
+    if width <= 0 || height <= 0 || width > u32::MAX as i64 || height > u32::MAX as i64 {
+        return Err(language("E-pdf-image", "image width or height is missing"));
+    }
+    let width = width as u32;
+    let height = height as u32;
+    let bpc = dict_int(dict, "BitsPerComponent").unwrap_or(1);
+    if bpc != 1 {
+        return Err(unsupported(
+            "E-pdf-image",
+            format!("{bpc}-bit image masks are not in this build"),
+        ));
+    }
+    let row = (width as usize + 7) / 8;
+    let expect = row.saturating_mul(height as usize);
+    if data.len() < expect {
+        return Err(language("E-pdf-image", "image mask sample count is short"));
+    }
+    let decode = decode_array(dict, 1).unwrap_or_else(|| vec![0.0, 1.0]);
+    let paint_ones = decode.first().copied().unwrap_or(0.0) > 0.5;
+    let [r, g, b, _] = canvas.fill_rgba();
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let byte = data[y * row + x / 8];
+            let bit = (byte >> (7 - (x % 8))) & 1;
+            let paint = if paint_ones { bit == 1 } else { bit == 0 };
+            if paint {
+                rgba.extend_from_slice(&[r, g, b, 255]);
+            } else {
+                rgba.extend_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
     let interpolate = dict_bool(dict, "Interpolate").unwrap_or(false);
-    paint_device_image(
-        width,
-        height,
-        components,
-        samples,
-        decode.as_deref(),
-        interpolate,
-        canvas,
-    )
+    place_image(width, height, 4, rgba, interpolate, canvas)
+}
+
+fn samples_to_rgba(samples: &[u8], components: u8, decode: Option<&[f64]>) -> Vec<u8> {
+    let mut samples = samples.to_vec();
+    if let Some(decode) = decode {
+        apply_decode(&mut samples, components as usize, decode);
+    }
+    if components == 4 {
+        samples = cmyk_to_rgb(&samples);
+    }
+    let mut rgba = Vec::with_capacity(samples.len() / components.max(1) as usize * 4);
+    match components {
+        1 => {
+            for sample in samples {
+                rgba.extend_from_slice(&[sample, sample, sample, 255]);
+            }
+        }
+        4 => {
+            for px in samples.chunks_exact(3) {
+                rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        }
+        _ => {
+            for px in samples.chunks_exact(3) {
+                rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        }
+    }
+    rgba
+}
+
+fn color_key(dict: &[(String, Obj)]) -> Option<Vec<f64>> {
+    let Obj::Array(items) = dict_get(dict, "Mask")? else {
+        return None;
+    };
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            Obj::Int(value) => out.push(*value as f64),
+            Obj::Real(value) => out.push(*value),
+            _ => return None,
+        }
+    }
+    if out.len() < 2 { None } else { Some(out) }
+}
+
+fn apply_color_key(rgba: &mut [u8], components: u8, key: &[f64]) {
+    let channels = if components == 1 { 1 } else { 3 };
+    if key.len() < channels * 2 {
+        return;
+    }
+    for pixel in rgba.chunks_exact_mut(4) {
+        let mut masked = true;
+        for channel in 0..channels {
+            let sample = pixel[channel] as f64;
+            let min = key[channel * 2];
+            let max = key[channel * 2 + 1];
+            if sample < min || sample > max {
+                masked = false;
+            }
+        }
+        if masked {
+            pixel[3] = 0;
+        }
+    }
+}
+
+fn explicit_mask_alpha(
+    dict: &[(String, Obj)],
+    ctx: &PaintCtx<'_>,
+    width: u32,
+    height: u32,
+) -> Option<Vec<u8>> {
+    let mask = dict_get(dict, "SMask").or_else(|| {
+        let mask = dict_get(dict, "Mask")?;
+        matches!(mask, Obj::Ref(_, _) | Obj::Stream { .. }).then_some(mask)
+    })?;
+    let Ok(mask) = resolve(ctx.doc, Some(mask)) else {
+        return None;
+    };
+    let Obj::Stream { dict, data } = mask else {
+        return None;
+    };
+    if dict_int(&dict, "Width")? as u32 != width || dict_int(&dict, "Height")? as u32 != height {
+        return None;
+    }
+    let expect = width as usize * height as usize;
+    if data.len() < expect {
+        return None;
+    }
+    Some(data[..expect].to_vec())
 }
 
 fn dct_samples(data: &[u8], width: u32, height: u32, components: u8, memory_cap: u64) -> Result<Vec<u8>> {
@@ -1763,22 +1886,14 @@ fn dct_samples(data: &[u8], width: u32, height: u32, components: u8, memory_cap:
     }
 }
 
-fn paint_device_image(
+fn place_image(
     width: u32,
     height: u32,
-    mut components: u8,
-    mut samples: Vec<u8>,
-    decode: Option<&[f64]>,
+    components: u8,
+    samples: Vec<u8>,
     interpolate: bool,
     canvas: &mut Canvas,
 ) -> Result<()> {
-    if let Some(decode) = decode {
-        apply_decode(&mut samples, components as usize, decode);
-    }
-    if components == 4 {
-        samples = cmyk_to_rgb(&samples);
-        components = 3;
-    }
     // Sample row 0 is the top of the image. The unit square maps that row to the top.
     let image_to_user = Matrix {
         a: 1.0 / width as f64,
@@ -2498,12 +2613,12 @@ mod tests {
     }
 
     #[test]
-    fn image_mask_is_unsupported() {
-        let content = b"/Im Do";
+    fn image_mask_paints_zero_bits_with_the_fill() {
+        let content = b"1 0 0 rg q 72 0 0 72 0 0 cm /Im Do Q";
         let image = stream_obj(
             5,
-            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /BitsPerComponent 1",
-            &[0],
+            "/Type /XObject /Subtype /Image /Width 8 /Height 1 /ImageMask true /BitsPerComponent 1",
+            &[0x7F],
         );
         let bytes = assemble(&[
             b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
@@ -2512,11 +2627,26 @@ mod tests {
             stream_obj(4, "", content),
             image,
         ]);
-        let err = match paint(&bytes, true) {
-            Err(err) => err,
-            Ok(_) => panic!("image mask was painted"),
-        };
-        assert_eq!(err.code, "E-pdf-image");
+        let host = paint(&bytes, true).unwrap();
+        let raster = host.raster.unwrap();
+        assert_eq!(raster.pixel(2, 36), [255, 0, 0, 255]);
+        assert_eq!(raster.pixel(40, 36), [255, 255, 255, 255]);
+
+        let keyed = stream_obj(
+            5,
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Mask [255 255 0 0 0 0]",
+            &[255, 0, 0],
+        );
+        let bytes = assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", b"q 72 0 0 72 0 0 cm /Im Do Q"),
+            keyed,
+        ]);
+        let host = paint(&bytes, true).unwrap();
+        assert_eq!(host.raster.unwrap().pixel(10, 10), [255, 255, 255, 255]);
+        assert!(host.warnings.iter().all(|w| w.code != "W-pdf-image-mask"));
     }
 
     #[test]

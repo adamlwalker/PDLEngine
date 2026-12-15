@@ -364,6 +364,11 @@ impl Canvas {
         self.gs.dash_phase = phase;
     }
 
+    pub fn fill_rgba(&self) -> [u8; 4] {
+        let color = device_to_rgba(self.gs.fill_cs, &self.gs.fill[..self.gs.fill_n], 1.0);
+        [color.r, color.g, color.b, 255]
+    }
+
     pub fn set_fill_gray(&mut self, g: f64) {
         self.gs.fill = [g, 0.0, 0.0, 0.0];
         self.gs.fill_n = 1;
