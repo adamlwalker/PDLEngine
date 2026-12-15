@@ -267,6 +267,7 @@ impl Engine {
             next_emit: 0,
             secrets: &secrets,
             tiff_pages: Vec::new(),
+            pdf_pages: Vec::new(),
         };
 
         if loaded.is_empty() {
@@ -293,6 +294,7 @@ impl Engine {
             })?;
         }
         host.flush_tiff()?;
+        host.flush_pdf()?;
         report.pages_emitted = host.next_emit;
         Ok(report)
     }
@@ -525,6 +527,7 @@ struct JobHost<'a> {
     next_emit: u32,
     secrets: &'a [Vec<u8>],
     tiff_pages: Vec<crate::graphics::Raster>,
+    pdf_pages: Vec<crate::graphics::Raster>,
 }
 
 impl JobHost<'_> {
@@ -567,6 +570,13 @@ impl JobHost<'_> {
         let format = PixelFormat::parse(&self.params.name("pixel-format")?)?;
         let level = self.params.int("png-level")?.clamp(0, 9) as u32;
         let ascii = self.params.bool("pnm-ascii")?;
+        if self.sink == "pdf" {
+            for _ in 0..self.copies {
+                self.next_emit += 1;
+                self.pdf_pages.push(raster.clone());
+            }
+            return Ok(());
+        }
         if self.sink == "tiff" && self.params.bool("multi-page")? {
             for _ in 0..self.copies {
                 self.next_emit += 1;
@@ -618,6 +628,57 @@ impl JobHost<'_> {
                         fs::write(&path, &bytes).map_err(|err| crate::error::io("E-io", err.to_string()))?;
                         self.files.push(path);
                     }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_pdf(&mut self) -> Result<()> {
+        if self.pdf_pages.is_empty() {
+            return Ok(());
+        }
+        let (dpi_x, dpi_y) = self.resolution()?;
+        let bytes = crate::pdf_out::encode(&self.pdf_pages, dpi_x, dpi_y)?;
+        self.warn(crate::warning::Warning::new(
+            "W-vector-fallback",
+            "other: the pdf sink flattened the page to an image",
+        ));
+        self.write_document(bytes, self.pdf_pages[0].width, self.pdf_pages[0].height, self.pdf_pages[0].rgba.clone(), "W-pdf-page-field")
+    }
+
+    fn write_document(&mut self, bytes: Vec<u8>, width: u32, height: u32, rgba: Vec<u8>, page_warning: &'static str) -> Result<()> {
+        match self.output {
+            OutputDest::Memory => {
+                self.pages.push(MemoryPage {
+                    index: 1,
+                    source: 1,
+                    width,
+                    height,
+                    png: bytes,
+                    rgba,
+                });
+            }
+            OutputDest::Template(template) => {
+                if output_name::has_page_field(template) && template != "-" && !template.starts_with('%') {
+                    self.warn(crate::warning::Warning::new(
+                        page_warning,
+                        "this document sink ignores {page} in the output template",
+                    ));
+                }
+                let ExpandedName { stdout, path } = output_name::expand(template, 1, Some(1))?;
+                if stdout {
+                    self.stdout.extend_from_slice(&bytes);
+                } else {
+                    let path = PathBuf::from(path);
+                    self.policy.check_write(&path)?;
+                    if let Some(parent) = path.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                    }
+                    fs::write(&path, &bytes).map_err(|err| crate::error::io("E-io", err.to_string()))?;
+                    self.files.push(path);
                 }
             }
         }
@@ -892,6 +953,19 @@ mod tests {
         assert_eq!(report.pages[0].source, 2);
         assert_eq!(report.pages[0].rgba[2], 255);
         assert_eq!(report.pages[0].rgba[0], 0);
+    }
+
+    #[test]
+    fn pdf_sink_embeds_the_painted_page() {
+        let mut engine = Engine::builder().build();
+        let mut job = square_job("%!PS\n1 0 0 setrgbcolor 0 0 72 72 rectfill showpage\n");
+        job.sink = "pdf".into();
+        let report = engine.run(job).unwrap();
+        assert!(report.pages[0].png.starts_with(b"%PDF-1.7"));
+        assert!(report.warnings.iter().any(|warning| warning.code == "W-vector-fallback"));
+        let image = crate::pdf_out::first_image(&report.pages[0].png).unwrap();
+        assert_eq!(image.len(), 72 * 72 * 3);
+        assert!(image.chunks(3).all(|px| px == [255, 0, 0]));
     }
 
     #[test]

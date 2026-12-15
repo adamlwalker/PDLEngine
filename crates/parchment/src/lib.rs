@@ -27,6 +27,7 @@ pub mod mcp;
 pub mod output_name;
 pub mod param;
 pub mod pdf;
+pub mod pdf_out;
 pub mod ps;
 pub mod sandbox;
 pub mod sink;

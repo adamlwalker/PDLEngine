@@ -27,7 +27,7 @@ Working now:
 - A PostScript subset: paths, color, text, control, and sandboxed file operators
 - A PDF subset: classic xref, Flate streams, and path painting
 - Plain text, PNG, JPEG, and TIFF input
-- PNG, JPEG, TIFF, PNM, raw, and BMP output
+- PNG, JPEG, TIFF, PNM, raw, BMP, and PDF output. The PDF sink writes one file and flattens each page to an image.
 - PCL 5 text, plus detection for PJL `ENTER LANGUAGE`
 - The `parchment` command, including help, version, and exit classes
 - An MCP stdio client: `parchment mcp list-servers`, `list-tools`, and `call`
