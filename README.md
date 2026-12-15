@@ -26,12 +26,13 @@ Working now:
 - PNG, PNM, raw, and BMP output
 - A PostScript subset: paths, color, text, control, and sandboxed file operators
 - A PDF subset: classic xref, Flate streams, and path painting
-- Plain text, PNG, and JPEG input, and a JPEG sink
+- Plain text, PNG, JPEG, and TIFF input
+- PNG, JPEG, TIFF, PNM, raw, and BMP output
 - PCL 5 text, plus detection for PJL `ENTER LANGUAGE`
 - The `parchment` command, including help, version, and exit classes
 - An MCP stdio client: `parchment mcp list-servers`, `list-tools`, and `call`
 
-TIFF, XPS, and PCL XL are recognized and refused with `unsupported` until their decoders land. ICC profiles, a full font set, vector writers, and a native window are not in this build yet. Streamable HTTP MCP is refused with `E-mcp-http`. A document cannot open a session. Encrypted PDF returns `E-pdf-encrypt`.
+XPS and PCL XL are recognized and refused with `unsupported` until their interpreters land. ICC profiles, a full font set, vector writers, and a native window are not in this build yet. Streamable HTTP MCP is refused with `E-mcp-http`. A document cannot open a session. Encrypted PDF returns `E-pdf-encrypt`.
 
 The command-line PNG sink defaults `graphics-antialias` to 4. Pass `--set graphics-antialias=1` when a test needs exact pixels. The library default is 1.
 

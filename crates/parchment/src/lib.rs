@@ -31,6 +31,7 @@ pub mod ps;
 pub mod sandbox;
 pub mod sink;
 pub mod text;
+pub mod tiff;
 pub mod trace;
 pub mod warning;
 

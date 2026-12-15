@@ -266,6 +266,7 @@ impl Engine {
             sink: &job.sink,
             next_emit: 0,
             secrets: &secrets,
+            tiff_pages: Vec::new(),
         };
 
         if loaded.is_empty() {
@@ -291,6 +292,7 @@ impl Engine {
                 err
             })?;
         }
+        host.flush_tiff()?;
         report.pages_emitted = host.next_emit;
         Ok(report)
     }
@@ -325,7 +327,7 @@ fn dispatch(name: &str, bytes: &[u8], lang: Language, host: &mut JobHost<'_>) ->
         Language::Png => run_png(bytes, host),
         Language::Pcl5 => run_pcl(bytes, host),
         Language::Jpeg => run_jpeg(bytes, host),
-        Language::Tiff => Err(unsupported("E-tiff", "TIFF input is not decoded in this build")),
+        Language::Tiff => run_tiff(bytes, host),
         Language::PclXl => Err(unsupported("E-pclxl", "PCL XL is not interpreted in this build")),
         Language::Xps => Err(unsupported("E-xps", "XPS is not interpreted in this build")),
     }
@@ -391,6 +393,31 @@ fn run_jpeg(bytes: &[u8], host: &mut JobHost<'_>) -> Result<()> {
         false,
     )?;
     host.emit_raster(canvas.rasterize(0)?, 1)
+}
+
+fn run_tiff(bytes: &[u8], host: &mut JobHost<'_>) -> Result<()> {
+    let pages = crate::tiff::decode_pages(bytes)?;
+    let selected = host.page_list.random_access(pages.len() as u32)?;
+    for source in selected {
+        let page = &pages[source as usize - 1];
+        let points_w = page.width as f64;
+        let points_h = page.height as f64;
+        let (dpi_x, dpi_y) = host.resolution()?;
+        let wpx = crate::geometry::points_to_pixels(points_w, dpi_x)?;
+        let hpx = crate::geometry::points_to_pixels(points_h, dpi_y)?;
+        let mut canvas = Canvas::new(wpx, hpx, dpi_x, dpi_y, host.transparent()?)?;
+        let flip = Matrix {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: -1.0,
+            e: 0.0,
+            f: points_h,
+        };
+        canvas.fill_image(page.width, page.height, 4, page.rgba.clone(), flip, false)?;
+        host.emit_raster(canvas.rasterize(0)?, source)?;
+    }
+    Ok(())
 }
 
 fn run_png(bytes: &[u8], host: &mut JobHost<'_>) -> Result<()> {
@@ -497,6 +524,7 @@ struct JobHost<'a> {
     sink: &'a str,
     next_emit: u32,
     secrets: &'a [Vec<u8>],
+    tiff_pages: Vec<crate::graphics::Raster>,
 }
 
 impl JobHost<'_> {
@@ -539,6 +567,13 @@ impl JobHost<'_> {
         let format = PixelFormat::parse(&self.params.name("pixel-format")?)?;
         let level = self.params.int("png-level")?.clamp(0, 9) as u32;
         let ascii = self.params.bool("pnm-ascii")?;
+        if self.sink == "tiff" && self.params.bool("multi-page")? {
+            for _ in 0..self.copies {
+                self.next_emit += 1;
+                self.tiff_pages.push(raster.clone());
+            }
+            return Ok(());
+        }
         for _ in 0..self.copies {
             self.next_emit += 1;
             let quality = self.params.int("jpeg-quality")?.clamp(1, 100) as u8;
@@ -583,6 +618,53 @@ impl JobHost<'_> {
                         fs::write(&path, &bytes).map_err(|err| crate::error::io("E-io", err.to_string()))?;
                         self.files.push(path);
                     }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_tiff(&mut self) -> Result<()> {
+        if self.tiff_pages.is_empty() {
+            return Ok(());
+        }
+        let deflate = self.params.name("tiff-compression")? != "none";
+        let gray = self.params.name("pixel-format")? == "gray";
+        let bytes = crate::tiff::encode_pages(&self.tiff_pages, deflate, gray)?;
+        let width = self.tiff_pages[0].width;
+        let height = self.tiff_pages[0].height;
+        let rgba = self.tiff_pages[0].rgba.clone();
+        match self.output {
+            OutputDest::Memory => {
+                self.pages.push(MemoryPage {
+                    index: 1,
+                    source: 1,
+                    width,
+                    height,
+                    png: bytes,
+                    rgba,
+                });
+            }
+            OutputDest::Template(template) => {
+                if output_name::has_page_field(template) && template != "-" && !template.starts_with('%') {
+                    self.warn(crate::warning::Warning::new(
+                        "W-tiff-page-field",
+                        "multi-page tiff ignores {page} in the output template",
+                    ));
+                }
+                let ExpandedName { stdout, path } = output_name::expand(template, 1, Some(1))?;
+                if stdout {
+                    self.stdout.extend_from_slice(&bytes);
+                } else {
+                    let path = PathBuf::from(path);
+                    self.policy.check_write(&path)?;
+                    if let Some(parent) = path.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                    }
+                    fs::write(&path, &bytes).map_err(|err| crate::error::io("E-io", err.to_string()))?;
+                    self.files.push(path);
                 }
             }
         }
@@ -785,6 +867,31 @@ mod tests {
             job
         }).unwrap();
         assert_eq!(report.pages[0].png, again.pages[0].png);
+    }
+
+    #[test]
+    fn tiff_page_list_selects_the_second_page() {
+        let red = crate::graphics::Raster {
+            width: 4,
+            height: 4,
+            rgba: vec![255, 0, 0, 255].repeat(16),
+        };
+        let blue = crate::graphics::Raster {
+            width: 4,
+            height: 4,
+            rgba: vec![0, 0, 255, 255].repeat(16),
+        };
+        let bytes = crate::tiff::encode_pages(&[red, blue], false, false).unwrap();
+        let mut engine = Engine::builder().build();
+        let mut job = JobDesc::default();
+        job.inputs.push(Input::Bytes { name: "a.tif".into(), data: bytes });
+        job.overlay.set_text("page-list", "2").unwrap();
+        job.overlay.set_text("resolution", "72").unwrap();
+        let report = engine.run(job).unwrap();
+        assert_eq!(report.pages.len(), 1);
+        assert_eq!(report.pages[0].source, 2);
+        assert_eq!(report.pages[0].rgba[2], 255);
+        assert_eq!(report.pages[0].rgba[0], 0);
     }
 
     #[test]

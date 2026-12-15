@@ -48,6 +48,7 @@ pub fn encode(
             let gray = format == PixelFormat::Gray;
             crate::jpeg::encode(raster, jpeg_quality, jpeg_progressive, gray)
         }
+        "tiff" => crate::tiff::encode_pages(std::slice::from_ref(raster), false, format == PixelFormat::Gray),
         "display" => Ok(encode_raw(raster, PixelFormat::Rgba)),
         other => Err(unsupported(
             "E-sink",

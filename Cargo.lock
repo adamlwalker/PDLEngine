@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "parchment"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "flate2",
  "jpeg-decoder",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "parchment-cli"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "parchment",
 ]
