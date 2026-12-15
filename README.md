@@ -161,6 +161,22 @@ cargo publish -p postscribe --dry-run
 cargo publish -p postscribe-cli --dry-run
 ```
 
+## Releases
+
+Pushing a tag `vX.Y.Z` that matches `VERSION` runs `.github/workflows/release.yml`. The workflow tests the workspace, builds the `postscribe` binary, and attaches the archives to that GitHub release. It does not publish to crates.io.
+
+| Target | Runner | Build |
+| --- | --- | --- |
+| `x86_64-unknown-linux-gnu` | Ubuntu | host `cargo` |
+| `x86_64-unknown-linux-musl` | Ubuntu | `cargo-zigbuild` |
+| `aarch64-unknown-linux-gnu` | Ubuntu | `cargo-zigbuild` |
+| `aarch64-unknown-linux-musl` | Ubuntu | `cargo-zigbuild` |
+| `aarch64-apple-darwin` | macOS | host `cargo` |
+| `x86_64-apple-darwin` | macOS | `cargo` cross compile |
+| `x86_64-pc-windows-msvc` | Windows | host `cargo` |
+
+Linux targets other than the Ubuntu host are cross-compiled with `cargo-zigbuild`, which keeps the current Cargo and supports this crate's 2024 edition. The macOS job also cross-compiles the x86_64 Apple target. Each archive is named `postscribe-<tag>-<target>`, includes `LICENSE`, `NOTICE`, and `README.md`, and is uploaded with a SHA-256 checksum.
+
 ## Layout
 
 | Path | Role |
