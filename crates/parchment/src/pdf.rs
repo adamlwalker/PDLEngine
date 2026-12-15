@@ -70,6 +70,7 @@ pub fn run(bytes: &[u8], host: &mut dyn Host) -> Result<()> {
                 repair: host.repair(),
                 memory_cap: host.memory_cap(),
                 warnings: &mut notes,
+                depth: 0,
             };
             paint_stream(&data, &mut canvas, &mut ctx)?;
         }
@@ -369,6 +370,7 @@ struct PaintCtx<'a> {
     repair: bool,
     memory_cap: u64,
     warnings: &'a mut Vec<Warning>,
+    depth: u32,
 }
 
 #[cfg(test)]
@@ -381,6 +383,7 @@ fn paint_content(data: &[u8], canvas: &mut Canvas) -> Result<()> {
         repair: false,
         memory_cap: crate::limits::DEFAULT_MAX_MEMORY,
         warnings: &mut warnings,
+        depth: 0,
     };
     paint_stream(data, canvas, &mut ctx)
 }
@@ -706,22 +709,81 @@ fn invoke_xobject(name: &str, canvas: &mut Canvas, ctx: &mut PaintCtx<'_>) -> Re
     };
     match dict_name(&dict, "Subtype").as_deref() {
         Some("Image") => paint_image_xobject(&dict, &data, canvas, ctx),
-        Some("Form") => {
-            if ctx.repair {
-                ctx.warnings.push(Warning::new(
-                    "W-pdf-form",
-                    "form XObjects are not painted in this build",
-                ));
-                return Ok(());
-            }
-            Err(unsupported("E-pdf-form", "form XObjects are not in this build"))
-        }
+        Some("Form") => paint_form_xobject(&dict, &data, canvas, ctx),
         Some(other) => Err(unsupported(
             "E-pdf-xobject",
             format!("XObject subtype {other} is not in this build"),
         )),
         None => Err(language("E-pdf-xobject", format!("XObject {name} has no subtype"))),
     }
+}
+
+fn paint_form_xobject(
+    dict: &[(String, Obj)],
+    data: &[u8],
+    canvas: &mut Canvas,
+    ctx: &mut PaintCtx<'_>,
+) -> Result<()> {
+    if ctx.depth >= 32 {
+        return Err(language("E-pdf-loop", "form XObject nesting is too deep"));
+    }
+    let resources = match resource_dict(ctx.doc, dict)? {
+        Some(found) => found,
+        None => Vec::new(),
+    };
+    canvas.save()?;
+    if let Some(m) = dict_numbers(dict, "Matrix", 6) {
+        canvas.concat(Matrix {
+            a: m[0],
+            b: m[1],
+            c: m[2],
+            d: m[3],
+            e: m[4],
+            f: m[5],
+        });
+    }
+    match dict_box(dict, "BBox") {
+        Some(bbox) => {
+            canvas.rectangle(bbox[0], bbox[1], bbox[2] - bbox[0], bbox[3] - bbox[1])?;
+            canvas.clip(FillRule::NonZero, false)?;
+        }
+        None if ctx.repair => {
+            ctx.warnings.push(Warning::new("W-pdf-form", "form BBox is missing"));
+        }
+        None => {
+            canvas.restore()?;
+            return Err(language("E-pdf-form", "form BBox is missing"));
+        }
+    }
+    let mut nested = PaintCtx {
+        doc: ctx.doc,
+        resources: &resources,
+        repair: ctx.repair,
+        memory_cap: ctx.memory_cap,
+        warnings: &mut *ctx.warnings,
+        depth: ctx.depth + 1,
+    };
+    let painted = paint_stream(data, canvas, &mut nested);
+    canvas.restore()?;
+    painted
+}
+
+fn dict_numbers(dict: &[(String, Obj)], key: &str, count: usize) -> Option<Vec<f64>> {
+    let Obj::Array(items) = dict_get(dict, key)? else {
+        return None;
+    };
+    if items.len() < count {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    for item in items.iter().take(count) {
+        match item {
+            Obj::Int(v) => out.push(*v as f64),
+            Obj::Real(v) => out.push(*v),
+            _ => return None,
+        }
+    }
+    Some(out)
 }
 
 fn find_xobject(ctx: &PaintCtx<'_>, name: &str) -> Result<Option<Obj>> {
@@ -1311,5 +1373,78 @@ mod tests {
             Ok(_) => panic!("image mask was painted"),
         };
         assert_eq!(err.code, "E-pdf-image");
+    }
+
+    fn form_pdf(form_dict: &str, form_content: &[u8]) -> Vec<u8> {
+        let page = b"/Fm Do";
+        assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Fm 5 0 R >> >> /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", page),
+            stream_obj(5, form_dict, form_content),
+        ])
+    }
+
+    #[test]
+    fn form_xobject_is_clipped_to_its_bbox_and_scaled() {
+        let host = paint(
+            &form_pdf(
+                "/Type /XObject /Subtype /Form /BBox [0 0 10 10]",
+                b"1 0 0 rg 0 0 72 72 re f",
+            ),
+            true,
+        )
+        .unwrap();
+        let raster = host.raster.unwrap();
+        assert_eq!(raster.pixel(2, 70), [255, 0, 0, 255]);
+        assert_eq!(raster.pixel(40, 40), [255, 255, 255, 255]);
+
+        let host = paint(
+            &form_pdf(
+                "/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Matrix [2 0 0 2 0 0]",
+                b"1 0 0 rg 0 0 10 10 re f",
+            ),
+            true,
+        )
+        .unwrap();
+        let raster = host.raster.unwrap();
+        assert_eq!(raster.pixel(15, 60), [255, 0, 0, 255]);
+        assert_eq!(raster.pixel(30, 60), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn form_uses_its_own_resources_and_a_loop_stops() {
+        let samples = [0, 255, 0];
+        let image = stream_obj(
+            6,
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+            &samples,
+        );
+        let form = stream_obj(
+            5,
+            "/Type /XObject /Subtype /Form /BBox [0 0 72 72] /Resources << /XObject << /Im 6 0 R >> >>",
+            b"q 72 0 0 72 0 0 cm /Im Do Q",
+        );
+        let bytes = assemble(&[
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Fm 5 0 R >> >> /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_obj(4, "", b"/Fm Do"),
+            form,
+            image,
+        ]);
+        let host = paint(&bytes, true).unwrap();
+        assert_eq!(host.raster.unwrap().pixel(20, 20), [0, 255, 0, 255]);
+
+        let looped = form_pdf(
+            "/Type /XObject /Subtype /Form /BBox [0 0 72 72] /Resources << /XObject << /Fm 5 0 R >> >>",
+            b"/Fm Do",
+        );
+        let err = match paint(&looped, false) {
+            Err(err) => err,
+            Ok(_) => panic!("form loop ran away"),
+        };
+        assert_eq!(err.code, "E-pdf-loop");
     }
 }
