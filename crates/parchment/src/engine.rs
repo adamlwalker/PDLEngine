@@ -291,7 +291,7 @@ fn dispatch(name: &str, bytes: &[u8], lang: Language, host: &mut JobHost<'_>) ->
         Language::Text => text::run(bytes, host),
         Language::Png => run_png(bytes, host),
         Language::Pcl5 => run_pcl(bytes, host),
-        Language::Jpeg => Err(unsupported("E-jpeg", "JPEG input is not decoded in this build")),
+        Language::Jpeg => run_jpeg(bytes, host),
         Language::Tiff => Err(unsupported("E-tiff", "TIFF input is not decoded in this build")),
         Language::PclXl => Err(unsupported("E-pclxl", "PCL XL is not interpreted in this build")),
         Language::Xps => Err(unsupported("E-xps", "XPS is not interpreted in this build")),
@@ -321,6 +321,43 @@ fn run_ps(bytes: &[u8], eps: bool, host: &mut JobHost<'_>) -> Result<()> {
     }
     let empty = host.params.bool("eps-empty-page")?;
     ps::run(bytes, &mut canvas, host, eps, empty)
+}
+
+fn run_jpeg(bytes: &[u8], host: &mut JobHost<'_>) -> Result<()> {
+    let decoded = crate::jpeg::decode(bytes, host.memory_cap())?;
+    if decoded.cmyk {
+        host.warn(crate::warning::Warning::new(
+            "W-jpeg-cmyk",
+            "CMYK JPEG was painted as device CMYK",
+        ));
+    }
+    let points_w = decoded.raster.width as f64 * 72.0 / decoded.dpi_x;
+    let points_h = decoded.raster.height as f64 * 72.0 / decoded.dpi_y;
+    let (dpi_x, dpi_y) = host.resolution()?;
+    let wpx = crate::geometry::points_to_pixels(points_w, dpi_x)?;
+    let hpx = crate::geometry::points_to_pixels(points_h, dpi_y)?;
+    crate::limits::check_raster_bytes(wpx, hpx, 4, host.memory_cap())?;
+    let mut canvas = Canvas::new(wpx, hpx, dpi_x, dpi_y, host.transparent()?)?;
+    let sx = points_w / decoded.raster.width as f64;
+    let sy = points_h / decoded.raster.height as f64;
+    // File row 0 is the top. Image space y points up, so flip it.
+    let flip = Matrix {
+        a: sx,
+        b: 0.0,
+        c: 0.0,
+        d: -sy,
+        e: 0.0,
+        f: points_h,
+    };
+    canvas.fill_image(
+        decoded.raster.width,
+        decoded.raster.height,
+        4,
+        decoded.raster.rgba,
+        flip,
+        false,
+    )?;
+    host.emit_raster(canvas.rasterize(0)?, 1)
 }
 
 fn run_png(bytes: &[u8], host: &mut JobHost<'_>) -> Result<()> {
@@ -471,7 +508,9 @@ impl JobHost<'_> {
         let ascii = self.params.bool("pnm-ascii")?;
         for _ in 0..self.copies {
             self.next_emit += 1;
-            let bytes = sink::encode(self.sink, &raster, format, level, ascii)?;
+            let quality = self.params.int("jpeg-quality")?.clamp(1, 100) as u8;
+            let progressive = self.params.bool("jpeg-progressive")?;
+            let bytes = sink::encode(self.sink, &raster, format, level, ascii, quality, progressive)?;
             match self.output {
                 OutputDest::Memory => {
                     self.pages.push(MemoryPage {
@@ -479,7 +518,7 @@ impl JobHost<'_> {
                         source,
                         width: raster.width,
                         height: raster.height,
-                        png: if self.sink == "png" { bytes } else { Vec::new() },
+                        png: bytes,
                         rgba: raster.rgba.clone(),
                     });
                 }
@@ -688,6 +727,31 @@ mod tests {
         assert_eq!(report.pages[0].width, 72);
         assert_eq!(report.pages[0].rgba[0], 255);
         assert_eq!(report.pages[0].rgba[1], 0);
+    }
+
+    #[test]
+    fn jpeg_input_paints_a_page() {
+        let raster = crate::graphics::Raster {
+            width: 8,
+            height: 8,
+            rgba: vec![255, 0, 0, 255].repeat(64),
+        };
+        let bytes = crate::jpeg::encode(&raster, 90, false, false).unwrap();
+        let mut engine = Engine::builder().build();
+        let mut job = JobDesc::default();
+        job.inputs.push(Input::Bytes { name: "a.jpg".into(), data: bytes.clone() });
+        job.sink = "jpeg".into();
+        let report = engine.run(job).unwrap();
+        assert_eq!(report.pages.len(), 1);
+        assert_eq!(report.pages[0].width, 8);
+        assert!(report.pages[0].rgba[0] > 200);
+        let again = engine.run({
+            let mut job = JobDesc::default();
+            job.inputs.push(Input::Bytes { name: "a.jpg".into(), data: bytes });
+            job.sink = "jpeg".into();
+            job
+        }).unwrap();
+        assert_eq!(report.pages[0].png, again.pages[0].png);
     }
 
     #[test]

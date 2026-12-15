@@ -554,6 +554,7 @@ impl Canvas {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct Raster {
     pub width: u32,
     pub height: u32,

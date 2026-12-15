@@ -20,6 +20,7 @@ pub mod engine;
 pub mod error;
 pub mod geometry;
 pub mod graphics;
+pub mod jpeg;
 pub mod limits;
 pub mod matrix;
 pub mod output_name;

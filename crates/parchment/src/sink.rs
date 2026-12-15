@@ -30,12 +30,24 @@ impl PixelFormat {
     }
 }
 
-pub fn encode(sink: &str, raster: &Raster, format: PixelFormat, png_level: u32, ascii: bool) -> Result<Vec<u8>> {
+pub fn encode(
+    sink: &str,
+    raster: &Raster,
+    format: PixelFormat,
+    png_level: u32,
+    ascii: bool,
+    jpeg_quality: u8,
+    jpeg_progressive: bool,
+) -> Result<Vec<u8>> {
     match sink {
         "png" => encode_png(raster, format, png_level.clamp(0, 9)),
         "pnm" => encode_pnm(raster, format, ascii),
         "raw" => Ok(encode_raw(raster, format)),
         "bmp" => encode_bmp(raster, format),
+        "jpeg" => {
+            let gray = format == PixelFormat::Gray;
+            crate::jpeg::encode(raster, jpeg_quality, jpeg_progressive, gray)
+        }
         "display" => Ok(encode_raw(raster, PixelFormat::Rgba)),
         other => Err(unsupported(
             "E-sink",

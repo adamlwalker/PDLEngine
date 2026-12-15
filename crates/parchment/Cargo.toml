@@ -10,3 +10,5 @@ description.workspace = true
 
 [dependencies]
 flate2 = "1.1"
+jpeg-decoder = "0.3"
+jpeg-encoder = "0.6"

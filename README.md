@@ -26,11 +26,11 @@ Working now:
 - PNG, PNM, raw, and BMP output
 - A PostScript subset: paths, color, text, control, and sandboxed file operators
 - A PDF subset: classic xref, Flate streams, and path painting
-- Plain text and PNG input
+- Plain text, PNG, and JPEG input, and a JPEG sink
 - PCL 5 text, plus detection for PJL `ENTER LANGUAGE`
 - The `parchment` command, including help, version, and exit classes
 
-JPEG, TIFF, XPS, and PCL XL are recognized and refused with `unsupported` until their decoders land. ICC profiles, a full font set, vector writers, a native window, and the MCP client are not in this build yet. Encrypted PDF returns `E-pdf-encrypt`.
+TIFF, XPS, and PCL XL are recognized and refused with `unsupported` until their decoders land. ICC profiles, a full font set, vector writers, a native window, and the MCP client are not in this build yet. Encrypted PDF returns `E-pdf-encrypt`.
 
 The command-line PNG sink defaults `graphics-antialias` to 4. Pass `--set graphics-antialias=1` when a test needs exact pixels. The library default is 1.
 
