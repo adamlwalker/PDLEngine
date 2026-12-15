@@ -35,6 +35,7 @@ pub mod text;
 pub mod tiff;
 pub mod trace;
 pub mod warning;
+pub mod xps;
 
 pub use engine::{CancelToken, Engine, EngineBuilder, Input, JobDesc, JobReport, OutputDest};
 

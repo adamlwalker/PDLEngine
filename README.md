@@ -29,10 +29,11 @@ Working now:
 - Plain text, PNG, JPEG, and TIFF input
 - PNG, JPEG, TIFF, PNM, raw, BMP, and PDF output. The PDF sink writes one file and flattens each page to an image.
 - PCL 5 text, plus detection for PJL `ENTER LANGUAGE`
+- XPS fixed-page paths. DIP coordinates are converted to y-up points
 - The `parchment` command, including help, version, and exit classes
 - An MCP stdio client: `parchment mcp list-servers`, `list-tools`, and `call`
 
-XPS and PCL XL are recognized and refused with `unsupported` until their interpreters land. ICC profiles, a full font set, vector writers, and a native window are not in this build yet. Streamable HTTP MCP is refused with `E-mcp-http`. A document cannot open a session. Encrypted PDF returns `E-pdf-encrypt`.
+PCL XL is recognized and refused with `unsupported` until its interpreter lands. ICC profiles, a full font set, vector writers, and a native window are not in this build yet. Streamable HTTP MCP is refused with `E-mcp-http`. A document cannot open a session. Encrypted PDF returns `E-pdf-encrypt`.
 
 The command-line PNG sink defaults `graphics-antialias` to 4. Pass `--set graphics-antialias=1` when a test needs exact pixels. The library default is 1.
 

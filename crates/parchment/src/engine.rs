@@ -331,7 +331,7 @@ fn dispatch(name: &str, bytes: &[u8], lang: Language, host: &mut JobHost<'_>) ->
         Language::Jpeg => run_jpeg(bytes, host),
         Language::Tiff => run_tiff(bytes, host),
         Language::PclXl => Err(unsupported("E-pclxl", "PCL XL is not interpreted in this build")),
-        Language::Xps => Err(unsupported("E-xps", "XPS is not interpreted in this build")),
+        Language::Xps => run_xps(bytes, host),
     }
 }
 
@@ -417,6 +417,23 @@ fn run_tiff(bytes: &[u8], host: &mut JobHost<'_>) -> Result<()> {
             f: points_h,
         };
         canvas.fill_image(page.width, page.height, 4, page.rgba.clone(), flip, false)?;
+        host.emit_raster(canvas.rasterize(0)?, source)?;
+    }
+    Ok(())
+}
+
+fn run_xps(bytes: &[u8], host: &mut JobHost<'_>) -> Result<()> {
+    let pages = crate::xps::load(bytes)?;
+    let selected = host.page_list.random_access(pages.len() as u32)?;
+    for source in selected {
+        let page = &pages[source as usize - 1];
+        let points_w = page.width_dip * 72.0 / 96.0;
+        let points_h = page.height_dip * 72.0 / 96.0;
+        let (dpi_x, dpi_y) = host.resolution()?;
+        let wpx = crate::geometry::points_to_pixels(points_w, dpi_x)?;
+        let hpx = crate::geometry::points_to_pixels(points_h, dpi_y)?;
+        let mut canvas = Canvas::new(wpx, hpx, dpi_x, dpi_y, host.transparent()?)?;
+        crate::xps::paint(page, &mut canvas)?;
         host.emit_raster(canvas.rasterize(0)?, source)?;
     }
     Ok(())
