@@ -32,6 +32,7 @@ pub mod color;
 pub mod detect;
 pub mod engine;
 pub mod error;
+pub mod fonts;
 pub mod geometry;
 pub mod graphics;
 pub mod jpeg;

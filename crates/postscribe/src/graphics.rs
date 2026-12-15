@@ -187,6 +187,7 @@ struct GState {
     overprint_fill: bool,
     overprint_stroke: bool,
     font_size: f64,
+    font_name: String,
     char_space: f64,
     word_space: f64,
     leading: f64,
@@ -292,6 +293,7 @@ impl Canvas {
                 overprint_fill: false,
                 overprint_stroke: false,
                 font_size: 12.0,
+                font_name: "postscribe-mono".into(),
                 char_space: 0.0,
                 word_space: 0.0,
                 leading: 0.0,
@@ -430,6 +432,14 @@ impl Canvas {
 
     pub fn set_font_size(&mut self, size: f64) {
         self.gs.font_size = size;
+    }
+
+    pub fn set_font_name(&mut self, name: &str) {
+        self.gs.font_name = name.to_string();
+    }
+
+    pub fn font_name(&self) -> &str {
+        &self.gs.font_name
     }
 
     pub fn set_char_space(&mut self, space: f64) {
@@ -608,21 +618,22 @@ impl Canvas {
                 size,
             });
         }
-        let cell = size * 0.6;
         let mut pen = start.x;
         for ch in text.chars() {
+            let advance = size * crate::fonts::advance_em(&self.gs.font_name, ch);
+            let col_w = advance / 6.0;
             let bits = glyph_bits(ch);
             for (row, bits) in bits.iter().enumerate() {
                 for col in 0..5 {
                     if bits & (1 << (4 - col)) == 0 {
                         continue;
                     }
-                    let x = pen + col as f64 * size / 10.0;
+                    let x = pen + col as f64 * col_w;
                     let y = start.y + (6 - row) as f64 * size / 10.0;
-                    self.rectangle(x, y, size / 10.0, size / 10.0)?;
+                    self.rectangle(x, y, col_w, size / 10.0)?;
                 }
             }
-            pen += cell;
+            pen += advance;
         }
         self.fill(FillRule::NonZero)?;
         self.move_to(pen, start.y)?;

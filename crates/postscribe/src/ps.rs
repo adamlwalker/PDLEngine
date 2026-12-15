@@ -320,13 +320,16 @@ fn op(name: &str, canvas: &mut Canvas, host: &mut dyn Host, vm: &mut Vm) -> Resu
                 Obj::Str(b) => String::from_utf8_lossy(&b).into_owned(),
                 _ => return Err(language("E-ps-typecheck", "findfont expects a name")),
             };
-            if name != "postscribe-mono" && name != "Courier" {
+            let face = if crate::fonts::is_known(&name) {
+                crate::fonts::canonical(&name).to_string()
+            } else {
                 host.warn(Warning::new(
                     "W-font-substituted",
                     format!("{name} was replaced by postscribe-mono"),
                 ));
-            }
-            push(vm, Obj::Font("postscribe-mono".into(), 1.0))
+                "postscribe-mono".into()
+            };
+            push(vm, Obj::Font(face, 1.0))
         }
         "scalefont" => {
             let size = num(&pop(vm)?)?;
@@ -337,7 +340,10 @@ fn op(name: &str, canvas: &mut Canvas, host: &mut dyn Host, vm: &mut Vm) -> Resu
         }
         "setfont" => {
             match pop(vm)? {
-                Obj::Font(_, size) => canvas.set_font_size(size),
+                Obj::Font(name, size) => {
+                    canvas.set_font_name(&name);
+                    canvas.set_font_size(size);
+                }
                 _ => return Err(language("E-ps-typecheck", "setfont expects a font")),
             }
             Ok(())

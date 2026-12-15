@@ -819,6 +819,7 @@ struct TextPos {
     line_x: f64,
     line_y: f64,
     size: f64,
+    font: String,
     codes: HashMap<Vec<u8>, String>,
 }
 
@@ -855,6 +856,7 @@ fn paint_stream(data: &[u8], canvas: &mut Canvas, ctx: &mut PaintCtx<'_>) -> Res
         line_x: 0.0,
         line_y: 0.0,
         size: 12.0,
+        font: "postscribe-mono".into(),
         codes: HashMap::new(),
     };
     let mut i = 0;
@@ -1140,7 +1142,9 @@ fn apply_op(
                 _ => String::new(),
             };
             text.size = size;
+            text.font = font_face(ctx, &name);
             text.codes = font_codes(ctx, &name);
+            canvas.set_font_name(&text.font);
             canvas.set_font_size(size);
             Ok(())
         }
@@ -1318,6 +1322,29 @@ fn win_ansi(byte: u8) -> char {
     }
 }
 
+fn font_face(ctx: &PaintCtx<'_>, name: &str) -> String {
+    if let Some(base) = font_base(ctx, name) {
+        if crate::fonts::is_known(&base) {
+            return crate::fonts::canonical(&base).to_string();
+        }
+    }
+    if crate::fonts::is_known(name) {
+        crate::fonts::canonical(name).to_string()
+    } else {
+        "postscribe-mono".into()
+    }
+}
+
+fn font_base(ctx: &PaintCtx<'_>, name: &str) -> Option<String> {
+    let fonts = dict_get(ctx.resources, "Font")?;
+    let fonts = resolve(ctx.doc, Some(fonts)).ok()?;
+    let fonts = dict_of(&fonts)?;
+    let font = dict_get(fonts, name)?;
+    let font = resolve(ctx.doc, Some(font)).ok()?;
+    let dict = dict_of(&font)?;
+    dict_name(dict, "BaseFont")
+}
+
 fn font_codes(ctx: &PaintCtx<'_>, name: &str) -> HashMap<Vec<u8>, String> {
     let Some(fonts) = dict_get(ctx.resources, "Font") else {
         return HashMap::new();
@@ -1486,11 +1513,12 @@ fn bump_bytes(bytes: &mut [u8], steps: usize) -> bool {
 
 fn show_pdf_text(canvas: &mut Canvas, text: &mut TextPos, shown: &str) -> Result<()> {
     let scale = canvas.horizontal_scale() / 100.0;
-    let glyph = text.size * 0.6 * scale;
+    canvas.set_font_name(&text.font);
     canvas.set_font_size(text.size);
     for ch in shown.chars() {
         canvas.move_to(text.x, text.y)?;
         canvas.show_text(&ch.to_string())?;
+        let glyph = text.size * crate::fonts::advance_em(&text.font, ch) * scale;
         text.x += glyph + canvas.char_space() * scale;
         if ch == ' ' {
             text.x += canvas.word_space() * scale;
