@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/postscribe", "crates/postscribe-cli"]
 
 [workspace.package]
-version = "0.1.40"
+version = "0.1.41"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Adam Walker <adamlwalker77@gmail.com>"]
@@ -12,3 +12,6 @@ homepage = "https://github.com/adamlwalker/PDLEngine"
 documentation = "https://docs.rs/postscribe"
 rust-version = "1.85"
 description = "Postscribe reads page-description languages and paints them through one graphics model."
+
+[workspace.dependencies]
+postscribe = { path = "crates/postscribe", version = "0.1.41" }

@@ -18,4 +18,4 @@ name = "postscribe"
 path = "src/main.rs"
 
 [dependencies]
-postscribe = { path = "../postscribe" }
+postscribe.workspace = true
